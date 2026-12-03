@@ -103,6 +103,30 @@
     }
   }
   const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x))
+  function chartLabelPosition(x, y, w, h, W, H, occupied) {
+    const gap = 8
+    const right = clamp(x - w, gap, Math.max(gap, W - w - gap))
+    const left = clamp(x + gap, gap, Math.max(gap, W - w - gap))
+    const candidates = [
+      [right, y - h / 2],
+      [right, y - h - gap],
+      [right, y + gap],
+      [left, y - h / 2],
+      [left, y - h - gap],
+      [left, y + gap]
+    ]
+    for (let col = gap; col + w <= W - gap; col += w + gap) candidates.push([col, H - h - gap])
+    const fits = ([bx, by]) =>
+      bx >= gap &&
+      bx + w <= W - gap &&
+      by >= gap &&
+      by + h <= H - gap &&
+      occupied.every(
+        ([l, top, r, bottom]) =>
+          bx + w + gap <= l || r + gap <= bx || by + h + gap <= top || bottom + gap <= by
+      )
+    return candidates.find(fits) ?? [right, clamp(y - h / 2, gap, H - h - gap)]
+  }
   const lerp = (a, b, p) => a + (b - a) * p
   const hash = (n) => {
     const x = Math.sin(n * 12.9898 + 78.233) * 43758.5453
@@ -557,6 +581,7 @@
       g.clearRect(0, 0, W, H)
       if (!fn) return
       const texts = []
+      const chartLabels = []
       const cards = []
       diag.last = []
       const occ = new Uint8Array(16 * 10)
@@ -670,6 +695,12 @@
         g.globalAlpha = 1
         g.letterSpacing = '0px'
         return w
+      }
+      const tagWidth = (str) => {
+        const tag = TK.text.tag
+        g.font = `${tag.weight} ${tag.size}px ${FONT[tag.font]}`
+        g.letterSpacing = `${tag.tracking}px`
+        return g.measureText(String(str)).width + tag.size * 1.2
       }
       const k = {
         t,
@@ -1277,8 +1308,7 @@
         label(str, x, y, o = {}) {
           const T0 = TK.text.tag,
             tone = o.tone || 'ink'
-          g.font = `${T0.weight} ${T0.size}px ${FONT[T0.font]}`
-          const w = g.measureText(String(str)).width + T0.size * 1.2,
+          const w = tagWidth(str),
             h = T0.size * 1.75
           const x0 = o.align === 'left' ? x : o.align === 'right' ? x - w : x - w / 2
           k.rect(x0, y - h / 2, w, h, {
@@ -1295,6 +1325,18 @@
             alpha: o.alpha
           })
           return w
+        },
+        // Queue upright annotations so point values drawn later in the frame take priority.
+        chartLabel(str, x, y, o = {}) {
+          const anchor = g.getTransform().transformPoint({ x, y })
+          chartLabels.push({
+            str,
+            x: anchor.x / dpr,
+            y: anchor.y / dpr,
+            tone: o.tone ?? 'paper',
+            lineColor: o.lineColor ?? 'steel',
+            alpha: (o.alpha ?? 1) * (k._alpha ?? 1)
+          })
         },
         // a card in the house style (white surface, border, soft shadow, rounded): optional eyebrow/title; returns the inner box
         card(x, y, w, h, o = {}) {
@@ -1466,6 +1508,24 @@
           wall('setTimeout'),
           wall('setInterval')
         )
+        if (chartLabels.length) {
+          g.save()
+          g.setTransform(dpr, 0, 0, dpr, 0, 0)
+          const occupied = texts.map((text) => text.r)
+          const h = TK.text.tag.size * 1.75
+          for (const { str, x, y, tone, lineColor, alpha } of chartLabels) {
+            if (alpha <= 0) continue
+            const w = tagWidth(str)
+            const [bx, by] = chartLabelPosition(x, y, w, h, W, H, occupied)
+            const edgeX = clamp(x, bx, bx + w)
+            const edgeY = clamp(y, by, by + h)
+            if (Math.hypot(x - edgeX, y - edgeY) >= 8)
+              k.line(x, y, edgeX, edgeY, { stroke: lineColor, width: 2, alpha })
+            k.label(str, bx, by + h / 2, { align: 'left', tone, alpha })
+            occupied.push([bx, by, bx + w, by + h])
+          }
+          g.restore()
+        }
       } catch (e) {
         const msg = String((e && e.message) || e)
         if (!diag.errors.includes(msg)) diag.errors.push(msg)

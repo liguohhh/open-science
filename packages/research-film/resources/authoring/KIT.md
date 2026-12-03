@@ -181,6 +181,8 @@ Every shape takes an options object `o`:
 
 **Text and labels:**
 
+For a chart reference line, call `k.chartLabel(str, rightEndX, lineY, { tone: 'paper', lineColor: 'steel' })`. The kit measures the annotation and places it after the point values have been drawn. Leave a clear legend row at the bottom of the panel for a crowded chart. Draw point values with `k.text`. Use `k.label` for a fixed badge outside the plot.
+
 | Call                                                  | Draws                                                                                                                                                                                                                                                                                                                                                                 |
 | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `k.text(str, x, y, o)`                                | text in a **named style**: `o.style` (see the table above; default `body`), `o.color` (palette name), `o.align` (`left`, `center`, `right`), `o.baseline` (`middle` default, `top`, `bottom`), `o.alpha`. Returns the width. Don't pass sizes or fonts.                                                                                                               |
@@ -362,11 +364,7 @@ k.group({ x: dx, y: dy }, () => {
   k.rect(tx, yOf(level), tw, floor - yOf(level), { fill: 'sky' })
   k.rect(tx, ty, tw, th, { fill: null, stroke: 'ink', width: 6, radius: 12 })
   k.line(tx - 24, yOf(0.5), tx + tw + 24, yOf(0.5), { stroke: 'bad', dash: true, width: 3 })
-  k.text('0.5 m safety line', tx + tw - 14, yOf(0.5) - 20, {
-    style: 'dataSm',
-    color: 'bad',
-    align: 'right'
-  })
+  k.chartLabel('0.5 m safety line', tx + tw + 24, yOf(0.5), { lineColor: 'bad' })
   k.rect(tx + tw, floor - 34, 70, 24, { fill: 'steel', radius: 5 })
 })
 k.particles({
