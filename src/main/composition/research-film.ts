@@ -143,10 +143,6 @@ export async function composeResearchFilm({
   const resources = researchFilmResources()
   const researchVideoEngineDirectory = resources.stageDirectory
   const scriptStandard = await readFile(join(resources.authoringDirectory, 'SCRIPT.md'), 'utf8')
-  const animationInstructions =
-    RESEARCH_VIDEO_ANIMATION_PROMPT +
-    '\n\n' +
-    (await readFile(join(resources.authoringDirectory, 'KIT.md'), 'utf8'))
   const researchVideoGenerate = createResearchVideoGenerator({ temporaryRoot: tmpdir() })
   const researchVideoInference = new RestrictedInferenceRunner({
     appVersion: runtimeMetadata().version,
@@ -254,6 +250,14 @@ export async function composeResearchFilm({
       const fields = {
         ...currentFilmAttempt(),
         requestId,
+        animationFile:
+          payload &&
+          typeof payload === 'object' &&
+          'path' in payload &&
+          typeof payload.path === 'string' &&
+          /^anims\/[\w-]+\.js$/.test(payload.path)
+            ? payload.path
+            : undefined,
         sessionId: source.provenance.sessionId,
         activeBranchId: source.provenance.branchId,
         phase:
@@ -287,6 +291,7 @@ export async function composeResearchFilm({
                     ? '3D scene video'
                     : 'Research explanation',
               description: 'Generate a research film from a frozen session',
+              onTimings: (timings) => filmLog.info('film model timing', { ...fields, ...timings }),
               signal: inferenceSignal
             })
           )
@@ -483,7 +488,7 @@ export async function composeResearchFilm({
         budget <
         Math.max(
           count(RESEARCH_VIDEO_SCREENPLAY_PROMPT + '\n\n' + scriptStandard),
-          count(animationInstructions),
+          count(RESEARCH_VIDEO_ANIMATION_PROMPT),
           count(REPLAY_AUTHORING_PROMPT),
           count(SCENE_VIDEO_AUTHORING_PROMPT),
           count(SCENE_WORLD_PROMPT)

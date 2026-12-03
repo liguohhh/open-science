@@ -162,6 +162,12 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
     let runtimeShutdown: Promise<{ reaped: boolean } | undefined> | undefined
     let inferenceFailure: unknown
     let sessionId: string | undefined
+    const started = performance.now()
+    const elapsed = (): number => Math.round(performance.now() - started)
+    let promptSentMs: number | undefined
+    let firstUpdateMs: number | undefined
+    let firstTextMs: number | undefined
+    let lastTextMs: number | undefined
     let toolLessBridgeScopeRegistered = false
     let toolViolation = false
     let outputLimitExceeded = false
@@ -204,6 +210,7 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
     }
 
     const onEvent = (event: AcpRuntimeEvent): void => {
+      if (input.onTimings && promptSentMs !== undefined) firstUpdateMs ??= elapsed()
       if (event.kind === 'system' && event.status === 'provider-notice') {
         log[event.level === 'warning' ? 'warn' : event.level](
           'Restricted inference provider notice',
@@ -215,6 +222,10 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
         return
       }
       if (event.kind === 'message' && event.role === 'assistant' && event.text) {
+        if (input.onTimings && promptSentMs !== undefined) {
+          lastTextMs = elapsed()
+          firstTextMs ??= lastTextMs
+        }
         assistantBytes += Buffer.byteLength(event.text, 'utf8')
         if (outputLimitBytes !== undefined && assistantBytes > outputLimitBytes) {
           outputLimitExceeded = true
@@ -349,6 +360,7 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
         toolLessBridgeScopeRegistered = true
       }
       ensureActive()
+      promptSentMs = elapsed()
       const response = await runtime.sendPrompt({
         sessionId,
         text: input.prompt,
@@ -417,11 +429,21 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
       if (sessionId && toolLessBridgeScopeRegistered) {
         backend?.responsesTransportLease?.unregisterToolLessSession?.(sessionId)
       }
+      const cleanupStartedMs = elapsed()
       try {
         await finishRuntime()
       } finally {
         this.activeRuns.delete(active)
         active.finish()
+        input.onTimings?.({
+          runtimeSessionId: sessionId,
+          promptSentMs,
+          firstUpdateMs,
+          firstTextMs,
+          lastTextMs,
+          cleanupStartedMs,
+          finishedMs: elapsed()
+        })
       }
     }
   }

@@ -41,6 +41,15 @@ export type RestrictedInferenceRunInput = Readonly<{
   agentName: string
   description: string
   signal?: AbortSignal
+  onTimings?: (timings: {
+    runtimeSessionId?: string
+    promptSentMs?: number
+    firstUpdateMs?: number
+    firstTextMs?: number
+    lastTextMs?: number
+    cleanupStartedMs: number
+    finishedMs: number
+  }) => void
   outputLimitBytes?: number
 }>
 

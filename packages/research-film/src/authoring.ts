@@ -208,7 +208,6 @@ export function createResearchFilmAuthor(
         signal
       ),
     async writeAnimation(source, input, signal, correction) {
-      const kit = await readFile(join(researchFilmResources().authoringDirectory, 'KIT.md'), 'utf8')
       signal.throwIfAborted()
       const scenes = input.spec.scenes.filter((scene) =>
         scene.panels.some((panel) =>
@@ -240,10 +239,29 @@ export function createResearchFilmAuthor(
           )
         )
       )
+      const kitExamples: string[] = []
+      if (input.shared)
+        kitExamples.push(
+          'Define reusable geometry in a function such as drawSubject(k, bounds, state). The calling scene supplies the position, size and state.'
+        )
+      if (scenes.some((scene) => scene.panels.some((p) => Array.isArray(p.data) && p.data.length)))
+        kitExamples.push(
+          'Read only a CSV declared by the panel. k.data(name).col(column) returns its values. k.data(name).at(valueColumn, timeColumn, t) interpolates at t.'
+        )
+      if (
+        source.sessionApp &&
+        'libs' in input.spec &&
+        Array.isArray(input.spec.libs) &&
+        input.spec.libs.includes('libs/app.js')
+      )
+        kitExamples.push(
+          'Use the supplied window.APP exports. Keep one renderer in k.once, step its world from k.t, reset on backward seeks, and blit its canvas with k.ctx.drawImage.'
+        )
       return infer(
         source,
-        RESEARCH_VIDEO_ANIMATION_PROMPT + '\n\n' + kit,
+        RESEARCH_VIDEO_ANIMATION_PROMPT,
         {
+          kitExamples,
           source: {
             ...source,
             messages: source.messages.filter(
