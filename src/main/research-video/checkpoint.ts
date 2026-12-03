@@ -116,20 +116,30 @@ const MAX_AUTHORING_CHECKPOINT_BYTES = 8 * 1024 * 1024
 /** Each validated unit has its own atomic file, including independent concurrent scenes. */
 export function filmAuthoringCheckpoint(
   directory: string,
-  event: (outcome: string) => void
+  event: (outcome: string, unit?: string, reviewStatus?: string) => void
 ): FilmAuthoringCheckpoint {
   const file = (key: string): string => join(directory, 'unit-' + digestFilmInput(key) + '.json')
+  const observe = (key: string, outcome: string, value?: string): void => {
+    if (key.startsWith('script-rubric-v2:')) {
+      const status =
+        value === undefined ? undefined : value.startsWith('unscored:') ? value : 'scored'
+      event(outcome, 'script-review', status)
+    } else if (outcome !== 'missing') event(outcome)
+  }
   return {
     async read(key) {
       const path = file(key)
       const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== 'ENOENT') throw error
       })
-      if (!info?.isFile() || info.size > MAX_AUTHORING_CHECKPOINT_BYTES) return undefined
+      if (!info?.isFile() || info.size > MAX_AUTHORING_CHECKPOINT_BYTES) {
+        observe(key, 'missing')
+        return undefined
+      }
       try {
         const entry = JSON.parse(await readFileWithinLimit(path, MAX_AUTHORING_CHECKPOINT_BYTES))
         if (typeof entry?.value === 'string' && digestFilmInput(entry.value) === entry.digest) {
-          event('reused')
+          observe(key, 'reused', entry.value)
           return entry.value
         }
       } catch (error) {
@@ -142,7 +152,7 @@ export function filmAuthoringCheckpoint(
       const entry = JSON.stringify({ digest: digestFilmInput(value), value })
       if (Buffer.byteLength(entry) > MAX_AUTHORING_CHECKPOINT_BYTES) return
       await writeDurableJsonFile(file(key), entry)
-      event('saved')
+      observe(key, 'saved', value)
     }
   }
 }

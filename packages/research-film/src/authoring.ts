@@ -86,6 +86,9 @@ export type ResearchFilmAuthor = {
   ): Promise<string>
 }
 
+const readScriptStandard = (): Promise<string> =>
+  readFile(join(researchFilmResources().authoringDirectory, 'SCRIPT.md'), 'utf8')
+
 /** The host selects the model and accounts for usage; prompts and authoring resources belong here. */
 export function createResearchFilmAuthor(
   infer: (
@@ -95,13 +98,11 @@ export function createResearchFilmAuthor(
     signal: AbortSignal
   ) => Promise<string>
 ): ResearchFilmAuthor {
-  const standard = (): Promise<string> =>
-    readFile(join(researchFilmResources().authoringDirectory, 'SCRIPT.md'), 'utf8')
   return {
     reviewScript: async (source, narration, warnings, signal, correction) =>
       infer(
         source,
-        FILM_SCRIPT_REVIEW_PROMPT + '\n\n' + (await standard()),
+        FILM_SCRIPT_REVIEW_PROMPT + '\n\n' + (await readScriptStandard()),
         { source, narration, warnings, correction },
         signal
       ),
@@ -202,7 +203,7 @@ export function createResearchFilmAuthor(
     writeScreenplay: async (source, signal, correction) =>
       infer(
         source,
-        RESEARCH_VIDEO_SCREENPLAY_PROMPT + '\n\n' + (await standard()),
+        RESEARCH_VIDEO_SCREENPLAY_PROMPT + '\n\n' + (await readScriptStandard()),
         correction ? { source, correction } : source,
         signal
       ),
@@ -506,7 +507,8 @@ export async function authorResearchFilmSource(options: {
           spec,
           (lines, warnings) => review(source, lines, warnings, signal),
           signal,
-          options.checkpoint
+          options.checkpoint,
+          { messages: source.messages, standard: await readScriptStandard() }
         )
       )?.score
     : undefined

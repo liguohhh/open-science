@@ -801,8 +801,14 @@ export function createResearchVideoPresentationOwner(options: {
         if (JSON.stringify(checksums) !== JSON.stringify(stagedChecksums))
           throw new Error('Research images changed during preparation.')
         const attemptContext = { operationId: id, attempt: saved.attempt, invocationId }
-        const checkpoint = filmAuthoringCheckpoint(job, (outcome) =>
-          log.info('film authoring unit', { ...context(), phase: stage, outcome })
+        const checkpoint = filmAuthoringCheckpoint(job, (outcome, unit, reviewStatus) =>
+          log.info('film authoring unit', {
+            ...context(),
+            phase: stage,
+            outcome,
+            unit,
+            reviewStatus
+          })
         )
         if (request.mode === 'scene-video' && source.scene) {
           const selected = source.scene
