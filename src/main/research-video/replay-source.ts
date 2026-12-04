@@ -8,6 +8,7 @@ import {
   type PersistedChatSession
 } from '../../shared/session-persistence'
 import type { ResearchVideoPresentationRequest } from '../../shared/research-video-presentation'
+import type { NotebookRunRecord } from '../../shared/notebook'
 import type {
   ResearchVideoSessionSource,
   ReplayEvidence,
@@ -20,6 +21,12 @@ const bounded = (text: string): string =>
     : text.slice(0, 12000) + '\n[Source excerpt; remaining content omitted.]'
 const printable = (value: unknown): string =>
   typeof value === 'string' ? value : (JSON.stringify(value) ?? '')
+
+export function notebookReplayOutput(text: NotebookRunRecord['text']): string {
+  const parts = [text.stdout, text.stderr, text.traceback, ...text.plain]
+  return [...new Set(parts.map((part) => part?.trimEnd()).filter(Boolean))].join('\n')
+}
+
 const referencesJob = (value: unknown, id: string, depth = 0): boolean => {
   if (depth > 12) return false
   if (typeof value === 'string') {

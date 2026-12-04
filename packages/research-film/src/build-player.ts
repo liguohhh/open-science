@@ -1,6 +1,10 @@
-import { assertResearchVideoPlayerSize, RESEARCH_VIDEO_SOURCE_FILE_LIMIT_BYTES } from './source.js'
+import {
+  assertResearchVideoPlayerSize,
+  isPortableResearchVideoPath,
+  RESEARCH_VIDEO_SOURCE_FILE_LIMIT_BYTES
+} from './source.js'
 import { readFile, readdir, lstat, realpath, stat, mkdir, writeFile, rm } from 'node:fs/promises'
-import { resolve, relative, isAbsolute, dirname, extname, join } from 'node:path'
+import { resolve, relative, isAbsolute, dirname, extname, join, sep } from 'node:path'
 import { createHash } from 'node:crypto'
 import { Script } from 'node:vm'
 import Papa from 'papaparse'
@@ -36,18 +40,11 @@ const attr = (s: string): string =>
 
 /** Resolve only portable source-relative paths, including after symlink resolution. */
 export async function readVideoSourceFile(root: string, name: string): Promise<Buffer> {
-  if (
-    !name ||
-    name.includes('\\') ||
-    name.includes(':') ||
-    isAbsolute(name) ||
-    name.split('/').some((p) => p === '..' || p === '' || p === '.')
-  )
-    throw new Error(`Invalid source path: ${name}`)
+  if (!isPortableResearchVideoPath(name)) throw new Error(`Invalid source path: ${name}`)
   const base = await realpath(root)
   const path = await realpath(resolve(base, name))
   const rel = relative(base, path)
-  if (!rel || rel.startsWith('..') || isAbsolute(rel))
+  if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel))
     throw new Error(`Source path escapes bundle: ${name}`)
   const info = await stat(path)
   if (!info.isFile() || info.size > RESEARCH_VIDEO_SOURCE_FILE_LIMIT_BYTES)

@@ -10,6 +10,7 @@ import type {
 import type { AcquireManagedPreviewOptions, LocalPreviewFile } from './managed-preview-resources'
 type ManagedPreviewHandlers = {
   getLocalFile?: (ownerId: number, resourceId: string) => LocalPreviewFile | undefined
+  markSceneVideo?: (ownerId: number, resourceId: string) => void
   inspect: (
     request: AcquireManagedPreviewRequest
   ) => Promise<AcquireManagedPreviewOptions['snapshot']>
@@ -29,6 +30,7 @@ type ManagedPreviewHandlers = {
 type OwnerTicket = { ownerId: number; ownershipKey: string; generation: number }
 type ManagedPreviewOwnerRegistry = {
   getLocalFile?: (lease: ApplicationCallerLease, resourceId: string) => LocalPreviewFile | undefined
+  markSceneVideo?: (lease: ApplicationCallerLease, resourceId: string) => void
   acquire: (
     lease: ApplicationCallerLease,
     request: AcquireManagedPreviewRequest
@@ -128,6 +130,10 @@ export const buildManagedPreviewOwnerRegistry = (
     readRange,
     register,
     release,
+    ...(handlers.markSceneVideo && {
+      markSceneVideo: (lease: ApplicationCallerLease, id: string) =>
+        handlers.markSceneVideo!(register(lease).ownerId, id)
+    }),
     getLocalFile: (lease, id) => handlers.getLocalFile?.(register(lease).ownerId, id)
   }
 }

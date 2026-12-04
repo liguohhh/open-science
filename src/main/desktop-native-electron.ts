@@ -11,6 +11,7 @@ import {
 import { app, BrowserWindow, dialog, shell } from 'electron'
 import type { WebContents } from 'electron'
 import { writeFile, rm } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import type { DesktopNativeHandler } from './desktop-native-contract'
 import { desktopNativeRequestSchema } from './desktop-native-contract'
 import { printConversationPdf } from './session-persistence/conversation-pdf-electron'
@@ -21,6 +22,16 @@ export function createDesktopNativeHandler(
   documentFor: (clientId: string) => WebContents | undefined,
   isApplicationWindow: (sender: WebContents) => boolean
 ): DesktopNativeHandler {
+  const fileDialogs = new WeakSet<BrowserWindow>()
+  const runFileDialog = async <T>(window: BrowserWindow, open: () => Promise<T>): Promise<T> => {
+    if (fileDialogs.has(window)) throw new Error('A file dialog is already open.')
+    fileDialogs.add(window)
+    try {
+      return await open()
+    } finally {
+      fileDialogs.delete(window)
+    }
+  }
   return async (raw, signal) => {
     const { clientId, request } = desktopNativeRequestSchema.parse(raw)
     if (request.operation === 'reviewer-render') {
@@ -67,12 +78,22 @@ export function createDesktopNativeHandler(
         result = null
         break
       case 'open-dialog': {
-        const selected = await dialog.showOpenDialog(parent, request.options)
+        const selected = await runFileDialog(parent, () =>
+          dialog.showOpenDialog(parent, request.options)
+        )
         result = { canceled: selected.canceled, filePaths: selected.filePaths }
         break
       }
       case 'save-dialog': {
-        const selected = await dialog.showSaveDialog(parent, request.options)
+        const name = request.options.defaultPath
+        const options =
+          process.platform === 'darwin' &&
+          name &&
+          basename(name) === name &&
+          /\.(?:html|mp4|science)$/iu.test(name)
+            ? { ...request.options, defaultPath: join(app.getPath('downloads'), name) }
+            : request.options
+        const selected = await runFileDialog(parent, () => dialog.showSaveDialog(parent, options))
         result = {
           canceled: selected.canceled,
           ...(selected.filePath ? { filePath: selected.filePath } : {})

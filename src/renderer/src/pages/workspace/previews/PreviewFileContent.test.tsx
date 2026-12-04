@@ -619,6 +619,31 @@ describe('PreviewFileContent', () => {
     }
   )
 
+  it.each([
+    ['open-science-preview://film/player.html', 'allow-scripts allow-same-origin'],
+    ['/preview/film/player.html', 'allow-scripts']
+  ])('uses an isolated desktop origin for the scene workspace (%s)', async (url, sandbox) => {
+    vi.mocked(window.api.previewResources.acquire).mockResolvedValueOnce({
+      id: 'film',
+      url,
+      size: 2048,
+      mimeType: 'text/html',
+      version: 1,
+      sceneVideo: true
+    })
+    await renderFile(
+      createFileItem({
+        id: 'research-video-scene-player',
+        source: 'local',
+        format: 'html',
+        name: 'player.html',
+        researchFilmDuration: 38
+      })
+    )
+    expect(container.querySelector('iframe')?.getAttribute('sandbox')).toBe(sandbox)
+    expect(container.textContent).toContain('Render video (MP4)')
+  })
+
   it('offers video and HTML after the current player is ready, and cancels the pending video export', async () => {
     vi.mocked(window.api.artifacts.readPreview).mockResolvedValue({
       content: '<main>player</main>',

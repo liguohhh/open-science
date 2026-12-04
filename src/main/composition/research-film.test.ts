@@ -615,6 +615,12 @@ it.each(outcomes)(
 
 it.each([
   'network',
+  'provider-503',
+  'provider-429',
+  'provider-auth',
+  'provider-quota',
+  'provider-service',
+  'unconfirmed-cleanup',
   'provider-cancelled',
   'provider-interrupted',
   'deadline',
@@ -653,6 +659,20 @@ it.each([
     usage
   }
   const networkFailure = Object.assign(new Error('Connection reset'), { code: 'ECONNRESET', usage })
+  const providerFailure = new RestrictedInferenceError(
+    'provider-failed',
+    'Provider failed',
+    usage,
+    {
+      id: 'fixture-incident',
+      revision: 1,
+      category:
+        scenario === 'provider-auth' ? 'auth' : scenario === 'provider-quota' ? 'quota' : 'service',
+      ...(scenario === 'provider-service'
+        ? {}
+        : { httpStatus: scenario === 'provider-429' ? 429 : 503 })
+    }
+  )
   const controller = new AbortController()
   const runtime = await composeApplicationRuntime(async (modules) =>
     composeResearchFilm({
@@ -689,6 +709,23 @@ it.each([
       mocks.run.mockRejectedValueOnce(
         new RestrictedInferenceError('cancelled', 'Interrupted', usage)
       )
+    else if (scenario === 'unconfirmed-cleanup')
+      mocks.run.mockRejectedValueOnce(
+        Object.assign(
+          new RestrictedInferenceError('transport-unavailable', 'Cleanup not confirmed', usage),
+          { cause: networkFailure }
+        )
+      )
+    else if (
+      [
+        'provider-503',
+        'provider-429',
+        'provider-auth',
+        'provider-quota',
+        'provider-service'
+      ].includes(scenario)
+    )
+      mocks.run.mockRejectedValueOnce(providerFailure)
     else if (scenario === 'deadline')
       mocks.run.mockImplementationOnce(
         ({ signal }: { signal: AbortSignal }) =>
@@ -721,7 +758,14 @@ it.each([
     }
     // Exercise the public author callback wired by composition, leaving filesystem publication
     // and output correction to their existing owner/engine suites.
-    const write = (): Promise<string> => author.writeReplay!(source, controller.signal)
+    const write = (): Promise<string> =>
+      scenario.startsWith('provider-')
+        ? author.writeScreenplay(source, controller.signal, {
+            draft: '{}',
+            error: 'Overlapping labels',
+            purpose: 'visual-repair'
+          })
+        : author.writeReplay!(source, controller.signal)
     if (scenario === 'shared-limit') {
       // Two concurrent units exhaust the shared allowance. A later correction gets no new budget.
       await Promise.all([
@@ -746,6 +790,36 @@ it.each([
       )
       expect(mocks.run).toHaveBeenCalledTimes(scenario === 'permanent' ? 1 : 2)
       expect(mocks.delay).toHaveBeenCalledTimes(scenario === 'permanent' ? 0 : 1)
+      return
+    }
+    if (
+      ['provider-429', 'provider-auth', 'provider-quota', 'provider-service'].includes(scenario)
+    ) {
+      await expect(write()).rejects.toMatchObject({
+        failure: {
+          phase: 'screenplay',
+          purpose: 'visual-repair',
+          category: providerFailure.providerFailure!.category
+        }
+      })
+      expect(mocks.run).toHaveBeenCalledOnce()
+      expect(mocks.delay).not.toHaveBeenCalled()
+      expect(recordUsage).toHaveBeenCalledOnce()
+      expect(mocks.log).toHaveBeenCalledWith(
+        'film model failure',
+        expect.objectContaining({
+          requestId: expect.any(String),
+          providerFailureId: 'fixture-incident',
+          providerFailureCategory: providerFailure.providerFailure!.category,
+          retryCount: 0
+        })
+      )
+      return
+    }
+    if (['provider-cancelled', 'provider-interrupted', 'unconfirmed-cleanup'].includes(scenario)) {
+      await expect(write()).rejects.toThrow(/cancelled|Interrupted|Cleanup not confirmed/)
+      expect(mocks.run).toHaveBeenCalledOnce()
+      expect(mocks.delay).not.toHaveBeenCalled()
       return
     }
     const pending = write()

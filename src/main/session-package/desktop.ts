@@ -1756,7 +1756,10 @@ export class SessionPackageDesktop {
                 const options = {
                   title: this.options.translate('Import Session package'),
                   properties: ['openFile'] as ['openFile'],
-                  filters: [{ name: 'Open-Science Session', extensions: ['science'] }]
+                  // Development bundles may not register .science with Launch Services.
+                  ...(process.platform !== 'darwin' && {
+                    filters: [{ name: 'Open-Science Session', extensions: ['science'] }]
+                  })
                 }
                 const selected = await this.nativeDialog(
                   desktopFileInteraction().chooseFiles(options, callerId),
@@ -1767,6 +1770,11 @@ export class SessionPackageDesktop {
                   signal.throwIfAborted()
                 }
                 selectedInput = selected.filePaths[0]
+                if (
+                  !isAbsolute(selectedInput) ||
+                  extname(selectedInput).toLowerCase() !== '.science'
+                )
+                  throw new Error('Invalid Session package path.')
               }
             )
           } finally {

@@ -73,7 +73,7 @@ export function researchVideoSessionSource(
       (message) =>
         !isHiddenControlMessage(message) &&
         ['user', 'agent', 'assistant'].includes(message.role) &&
-        message.content.trim()
+        (message.content.trim() || message.uploads?.some((upload) => /\.csv$/iu.test(upload.name)))
     )
     .map((message, i) => ({
       i,

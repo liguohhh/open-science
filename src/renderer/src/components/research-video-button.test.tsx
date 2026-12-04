@@ -164,6 +164,27 @@ it('opens the published Film by scope for paired Web and releases its resource a
   }
 })
 
+it('warns about remaining layout issues while keeping the published Film playable', async () => {
+  status = {
+    result: {
+      id: 'layout-film',
+      title: 'Dense charts',
+      duration: 32,
+      playerPath: '/layout.html',
+      sourcePath: '/layout.zip',
+      visualIssueCount: 3
+    }
+  }
+
+  await click('Generate research film')
+
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+    'Some labels or graphics may overlap or be cut off.'
+  )
+  await click('Play research film')
+  expect(openPreview).toHaveBeenCalledOnce()
+})
+
 it('opens the conversation generating the other film from the busy notice', async () => {
   status = {
     preflightError: RESEARCH_FILM_BUSY_MESSAGE,
@@ -336,6 +357,34 @@ it('keeps raw generation errors in collapsed details and copies the full message
   await act(async () => details.querySelector('summary')!.click())
   expect(details.querySelector('pre')?.textContent).toBe(error)
 })
+
+it.each([
+  ['initial', 2, 'The model failed while writing the film script.'],
+  ['visual-repair', 5, 'The model failed while revising the script after visual review.']
+] as const)(
+  'shows and copies provider failure context for %s',
+  async (purpose, filmStep, title) => {
+    const error = 'The provider reported a failed inference.'
+    status = {
+      canResume: true,
+      filmStep,
+      progress: { phase: 'failed', startedAt: Date.now() },
+      error,
+      providerFailure: { phase: 'screenplay', purpose, category: 'auth' }
+    }
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal(
+      'navigator',
+      Object.create(window.navigator, { clipboard: { value: { writeText } } })
+    )
+    await click('Generate research film')
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(title)
+    await click('Copy error')
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(
+      [title, 'Check the model provider API key or credentials, then retry.', error].join('\n')
+    )
+  }
+)
 
 it('keeps the trigger in a loading state until the initial presentation status is known', async () => {
   let resolveStatus!: (next: ResearchVideoPresentationStatus) => void
@@ -787,7 +836,12 @@ it('allows replay selection when explanation is blocked without starting on sele
   const readsBeforeSelection = api.researchVideo.status.mock.calls.length
   await click('Operation replay')
   expect(document.querySelector('[role="dialog"]')).toBe(dialog)
-  expect(api.researchVideo.status).toHaveBeenCalledTimes(readsBeforeSelection)
+  expect(api.researchVideo.status).toHaveBeenCalledTimes(readsBeforeSelection + 1)
+  expect(api.researchVideo.status).toHaveBeenLastCalledWith({
+    ...request,
+    mode: 'operation-replay',
+    checkReadiness: true
+  })
   expect(api.researchVideo.start).not.toHaveBeenCalled()
   await click('Start generation')
   expect(api.researchVideo.status).toHaveBeenCalledWith({

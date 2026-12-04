@@ -166,6 +166,7 @@ type PreviewProtocolResource =
       fileHandle: PreviewProtocolFileHandle
       mimeType: string
       size: number
+      sceneVideo?: true
       verifyUnchanged: () => Promise<void>
     }
 
@@ -535,6 +536,10 @@ class ManagedPreviewResources {
     return this.getOwnedResource(ownerId, resourceId).localFile
   }
 
+  markSceneVideo(ownerId: number, resourceId: string): void {
+    this.getOwnedResource(ownerId, resourceId).sceneVideo = true
+  }
+
   async readRange(
     ownerId: number,
     request: ReadManagedPreviewRangeRequest
@@ -741,6 +746,7 @@ class ManagedPreviewResources {
         fileHandle: pinnedHandle,
         mimeType: resource.mimeType,
         size: resource.size,
+        sceneVideo: resource.sceneVideo,
         verifyUnchanged
       }
     } catch (error) {

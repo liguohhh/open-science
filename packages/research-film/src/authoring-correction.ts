@@ -10,27 +10,36 @@ export type FilmAuthoringCheckpoint = {
   save(key: string, value: string): Promise<void>
 }
 
-export type ResearchFilmCorrection = { draft: string; error: string }
+export type ResearchFilmCorrection = { draft: string; error: string; purpose?: 'visual-repair' }
+export type FilmValidationAttempt = 'draft' | 'correction' | 'checkpoint'
 
 /** Transport failures are terminal. Truncation and validation share one replacement attempt. */
 export async function writeWithResearchFilmCorrection<T>(
   write: (correction?: ResearchFilmCorrection) => Promise<string>,
-  validate: (output: string) => T | Promise<T>,
+  validate: (output: string, attempt: FilmValidationAttempt) => T | Promise<T>,
   signal: AbortSignal,
   checkpoint?: FilmAuthoringCheckpoint,
   key = 'screenplay',
-  feedback?: string
+  feedback?: string,
+  serialize?: (parsed: T, output: string) => string
 ): Promise<T> {
   const saved = await checkpoint?.read(key)
   if (saved !== undefined && !feedback) {
+    let validated: { value: T } | undefined
     try {
-      return await validate(saved)
+      validated = { value: await validate(saved, 'checkpoint') }
     } catch {
       signal.throwIfAborted()
     }
+    if (validated) {
+      signal.throwIfAborted()
+      const canonical = serialize?.(validated.value, saved)
+      if (canonical !== undefined && canonical !== saved) await checkpoint!.save(key, canonical)
+      return validated.value
+    }
   }
   let correction: ResearchFilmCorrection | undefined = feedback
-    ? { draft: saved ?? '', error: feedback }
+    ? { draft: saved ?? '', error: feedback, purpose: 'visual-repair' }
     : undefined
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted()
@@ -39,17 +48,23 @@ export async function writeWithResearchFilmCorrection<T>(
     try {
       output = await write(correction)
       signal.throwIfAborted()
-      parsed = await validate(output)
+      parsed = await validate(output, correction ? 'correction' : 'draft')
     } catch (error) {
       signal.throwIfAborted()
       const incomplete = error instanceof ResearchFilmIncompleteError
-      if (attempt > 0 && feedback && output !== undefined && !incomplete)
+      if (
+        attempt > 0 &&
+        feedback &&
+        output !== undefined &&
+        !(error instanceof ResearchFilmDraftError)
+      )
         throw new ResearchFilmDraftError(error instanceof Error ? error.message : String(error), {
           cause: error
         })
       if (attempt > 0 || (output === undefined && !incomplete)) throw error
       correction = {
         draft: incomplete ? '' : output!,
+        ...(feedback && { purpose: 'visual-repair' as const }),
         error: incomplete
           ? 'The previous response was incomplete. Return a complete replacement. Simplify presentation and code where possible, preserve evidence and qualifications, and omit commentary. Do not continue the partial response.'
           : error instanceof Error
@@ -59,7 +74,7 @@ export async function writeWithResearchFilmCorrection<T>(
       if (feedback) correction.error += `\nHTML review: ${feedback}`
       continue
     }
-    await checkpoint?.save(key, output!)
+    await checkpoint?.save(key, serialize ? serialize(parsed, output!) : output!)
     return parsed
   }
 }

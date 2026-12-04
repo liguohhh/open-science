@@ -934,6 +934,39 @@ describe('RestrictedInferenceRunner', () => {
     ).resolves.toMatchObject({ text: '{"question":null}' })
   })
 
+  it('keeps verified terminal failure fields after attaching turn usage', async () => {
+    const usage = { inputTokens: 8, outputTokens: 3, cacheTokens: 0 }
+    const { runner } = await makeRunner(backend(codexFramework), {
+      notifications: [identifiedAnswer('{}')],
+      events: [event({ kind: 'stop', turnUsage: usage })],
+      response: {
+        stopReason: 'end_turn',
+        _meta: {
+          jetbrains: {
+            air: {
+              version: 1,
+              sessionFailure: {
+                id: 'fixture-failure',
+                revision: 4,
+                severity: 'error',
+                category: 'service',
+                httpStatus: 503,
+                extra: 'private diagnostic'
+              }
+            }
+          }
+        }
+      }
+    })
+    await expect(
+      runner.run(runInput({ target: target('codex', CODEX_SHARED_PROVIDER_ID) }))
+    ).rejects.toMatchObject({
+      code: 'provider-failed',
+      usage,
+      providerFailure: { id: 'fixture-failure', revision: 4, category: 'service', httpStatus: 503 }
+    })
+  })
+
   it('replays the native Codex transport warning capture without changing the JSON answer', async () => {
     const notifications = capturedCodexNotifications()
     expect(notifications).toHaveLength(127)

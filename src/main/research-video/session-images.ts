@@ -4,16 +4,19 @@ import { basename, extname, join, relative, sep } from 'node:path'
 import type { PersistedArtifact, PersistedChatSession } from '../../shared/session-persistence'
 import { SAFE_SEGMENT_PATTERN } from '../artifacts/storage-layout'
 import { readVideoSourceFile } from '@aipoch/research-film'
+import { RESEARCH_VIDEO_SOURCE_FILE_LIMIT_BYTES } from '@aipoch/research-film/contracts'
+import type { ManagedFileVersionReadPort } from '../managed-file-versions/read-port'
 import type { ResearchVideoSessionSource } from './session-source'
 
-/** Validate branch-owned images; supplying a destination also stages their referenced Versions. */
+/** Validate branch-owned sources; a destination also stages their referenced Versions. */
 export async function stageResearchVideoSessionImages(
   source: ResearchVideoSessionSource,
   session: PersistedChatSession,
   dataRoot: string,
   destination: string | undefined,
   signal: AbortSignal,
-  checksums?: string[]
+  checksums?: string[],
+  uploadVersions?: Pick<ManagedFileVersionReadPort, 'openVersion'>
 ): Promise<ResearchVideoSessionSource> {
   if (!SAFE_SEGMENT_PATTERN.test(session.projectId)) throw new Error('Invalid research Project')
   const root = join(dataRoot, 'artifacts', session.projectId)
@@ -87,7 +90,56 @@ export async function stageResearchVideoSessionImages(
     }
     return result
   }
+  const sourceMessages = new Map(session.messages.map((message) => [message.id, message]))
+  for (const branchMessage of session.conversationGraph?.messages ?? [])
+    sourceMessages.set(branchMessage.id, branchMessage)
   for (const message of result.messages) {
+    const uploads = sourceMessages
+      .get(message.id)
+      ?.uploads?.filter((upload) => /\.csv$/iu.test(upload.name))
+    if (uploads?.length) {
+      message.csvAttachments = []
+      for (const upload of uploads) {
+        const attachment: NonNullable<typeof message.csvAttachments>[number] = { name: upload.name }
+        message.csvAttachments.push(attachment)
+        if (!uploadVersions || !upload.versionId) continue
+        signal.throwIfAborted()
+        const key = `upload:${upload.id}:${upload.versionId}`
+        const existing = copied.get(key)
+        if (existing) {
+          attachment.file = existing
+          continue
+        }
+        const lease = await uploadVersions.openVersion(
+          { source: 'upload', projectId: session.projectId, fileId: upload.id },
+          upload.versionId
+        )
+        try {
+          if (lease.logicalFile.sessionId !== upload.sessionId)
+            throw new Error('Research CSV attachment ownership changed.')
+          if (lease.size === 0) continue
+          if (lease.size > RESEARCH_VIDEO_SOURCE_FILE_LIMIT_BYTES - total)
+            throw new Error('Research files exceed 100 MiB')
+          const bytes = await lease.readRange(0, lease.size)
+          await lease.verifyUnchanged()
+          signal.throwIfAborted()
+          const checksum = createHash('sha256').update(bytes).digest('hex')
+          if (checksum !== lease.version.checksum || (upload.sha256 && checksum !== upload.sha256))
+            throw new Error('Research CSV attachment content changed.')
+          total += bytes.length
+          checksums?.push(checksum)
+          const staged = `${createHash('sha256').update(key).digest('hex')}.csv`
+          if (destination) {
+            await mkdir(destination, { recursive: true })
+            await writeFile(join(destination, staged), bytes, { flag: 'wx', signal })
+          }
+          copied.set(key, staged)
+          attachment.file = staged
+        } finally {
+          await lease.close()
+        }
+      }
+    }
     for (const id of message.artifactIds) {
       const artifact = artifacts.get(id)
       if (artifact?.name) visible.set(artifact.name, artifact)

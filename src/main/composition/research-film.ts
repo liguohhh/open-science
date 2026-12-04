@@ -33,15 +33,18 @@ import {
   RestrictedInferenceError,
   extractRestrictedInferenceUsage
 } from '../acp/restricted-inference-runner'
+import { collectPromptFailureFacts } from '../acp/prompt-error'
 import type { ApplicationModuleBuilder } from '../application-runtime'
 import type { ApplicationEvents } from '../application-events'
 import { createLocalModelOwner } from '../local-models/owner'
 import type { ResearchFilmLifecycle } from '../research-video/lifecycle'
 import {
   createResearchVideoPresentationOwner,
-  currentFilmAttempt
+  currentFilmAttempt,
+  reportFilmModelWait
 } from '../research-video/presentation'
 import { waitForFilmStep } from '../research-video/wait'
+import { ResearchFilmProviderError } from '../research-video/provider-failure'
 import { runtimeMetadata } from '../runtime-metadata'
 import type { SessionPackageService } from '../session-package/service'
 import type { SessionAuxiliaryTurnUsageRecord } from '../session-persistence/auxiliary-turn-usage'
@@ -50,14 +53,17 @@ import type { createDefaultSessionRepository } from '../session-persistence/ipc'
 import type { SettingsService } from '../settings/service'
 import { resolveDataRoot } from '../storage-root'
 import type { ManagedPreviewResources } from '../managed-preview-resources'
+import type { ManagedFileVersionReadPort } from '../managed-file-versions/read-port'
 import { NotebookRunRepository } from '../notebook/repository'
+import { notebookReplayOutput } from '../research-video/replay-source'
 import {
   runTaskNotificationInBackground,
   type TaskNotificationService
 } from '../notifications/task-notifications'
 import {
   RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE,
-  RESEARCH_FILM_MODEL_TIMEOUT_MINUTES
+  RESEARCH_FILM_MODEL_TIMEOUT_MINUTES,
+  type ResearchFilmProviderFailure
 } from '../../shared/research-video-presentation'
 import { desktopFileInteraction } from '../desktop-interaction'
 import { englishNativeTranslator, type NativeTranslator } from '../locale/main-process-messages'
@@ -93,6 +99,7 @@ export async function composeResearchFilm({
   sessionPackageService,
   researchFilmLifecycle,
   previewResources,
+  uploadVersions,
   recordAuxiliaryUsage,
   translate = englishNativeTranslator,
   applicationEvents,
@@ -110,6 +117,7 @@ export async function composeResearchFilm({
   >
   researchFilmLifecycle: ResearchFilmLifecycle
   previewResources: Pick<ManagedPreviewResources, 'withUnusedFiles'>
+  uploadVersions?: Pick<ManagedFileVersionReadPort, 'openVersion'>
   recordAuxiliaryUsage(record: SessionAuxiliaryTurnUsageRecord): Promise<void>
   applicationEvents: Pick<ApplicationEvents, 'publish'>
   taskNotifications: Pick<TaskNotificationService, 'handleResearchFilmOutcome'>
@@ -247,9 +255,29 @@ export async function composeResearchFilm({
         payload && typeof payload === 'object' && 'correction' in payload
           ? payload.correction
           : null
+      const phase: ResearchFilmProviderFailure['phase'] =
+        systemPrompt === REPLAY_AUTHORING_PROMPT
+          ? 'replay'
+          : source.provenance.mode === 'scene-video'
+            ? 'scene-video'
+            : systemPrompt.startsWith(RESEARCH_VIDEO_SCREENPLAY_PROMPT)
+              ? 'screenplay'
+              : systemPrompt.startsWith(FILM_SCRIPT_REVIEW_PROMPT)
+                ? 'script-review'
+                : 'animation'
+      const purpose: ResearchFilmProviderFailure['purpose'] =
+        correction &&
+        typeof correction === 'object' &&
+        'purpose' in correction &&
+        correction.purpose === 'visual-repair'
+          ? 'visual-repair'
+          : correction
+            ? 'correction'
+            : 'initial'
       const fields = {
         ...currentFilmAttempt(),
         requestId,
+        retryCount: attempt,
         animationFile:
           payload &&
           typeof payload === 'object' &&
@@ -260,20 +288,12 @@ export async function composeResearchFilm({
             : undefined,
         sessionId: source.provenance.sessionId,
         activeBranchId: source.provenance.branchId,
-        phase:
-          systemPrompt === REPLAY_AUTHORING_PROMPT
-            ? 'replay'
-            : source.provenance.mode === 'scene-video'
-              ? 'scene-video'
-              : systemPrompt.startsWith(RESEARCH_VIDEO_SCREENPLAY_PROMPT)
-                ? 'screenplay'
-                : systemPrompt.startsWith(FILM_SCRIPT_REVIEW_PROMPT)
-                  ? 'script-review'
-                  : 'animation',
-        purpose: correction ? 'correction' : undefined,
+        phase,
+        purpose,
         frameworkId: target.frameworkId,
         providerId: target.providerId
       }
+      const waitNotice = setTimeout(() => reportFilmModelWait(requestId, 'response'), 30_000)
       try {
         filmLog.info('film model request', fields)
         const modelDeadline = AbortSignal.timeout(RESEARCH_FILM_MODEL_TIMEOUT_MINUTES * 60_000)
@@ -302,11 +322,37 @@ export async function composeResearchFilm({
               inferenceSignal.reason === modelDeadline.reason &&
               (error === modelDeadline.reason ||
                 (error instanceof RestrictedInferenceError && error.code === 'cancelled'))
+            const providerFailure =
+              error instanceof RestrictedInferenceError && error.code === 'provider-failed'
+                ? error.providerFailure
+                : undefined
+            const facts = collectPromptFailureFacts(error)
+            const providerFacts = facts.origin === 'provider' ? facts : undefined
+            const rawStatus = providerFailure?.httpStatus ?? providerFacts?.status
+            const status =
+              rawStatus !== undefined && rawStatus >= 400 && rawStatus <= 599
+                ? rawStatus
+                : undefined
+            const modelUnavailable =
+              (status === 400 || status === 404) &&
+              /\b(?:unsupported model|model (?:name |id )?(?:not found|not supported)|model\b[^\n]{0,160}\b(?:is not supported|does not exist|not found))\b/iu.test(
+                providerFacts?.responseMessage ?? ''
+              )
+            const category =
+              providerFailure?.category === 'quota'
+                ? 'quota'
+                : status === 401 || status === 403
+                  ? 'auth'
+                  : (providerFailure?.category ??
+                    (status !== undefined && status >= 500 ? 'service' : undefined))
             retryable =
               timedOut ||
-              (error instanceof RestrictedInferenceError
-                ? error.code === 'cancelled'
-                : isTransientFilmNetworkError(error))
+              (!(error instanceof RestrictedInferenceError) &&
+                isTransientFilmNetworkError(error)) ||
+              (category !== 'auth' &&
+                category !== 'quota' &&
+                status !== undefined &&
+                [408, 502, 503, 504].includes(status))
             const usage = extractRestrictedInferenceUsage(error)
             filmLog.info('film model failure', {
               ...fields,
@@ -316,6 +362,9 @@ export async function composeResearchFilm({
                 : error instanceof RestrictedInferenceError
                   ? error.code
                   : 'inference',
+              providerFailureId: providerFailure?.id,
+              providerFailureCategory: category,
+              providerHttpStatus: status,
               outputTokens: usage?.outputTokens
             })
             if (usage)
@@ -338,6 +387,27 @@ export async function composeResearchFilm({
               throw new ResearchFilmDraftError(RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE, {
                 cause: error
               })
+            if (
+              providerFacts ||
+              (error instanceof RestrictedInferenceError && error.code === 'provider-failed')
+            ) {
+              const cause =
+                providerFacts?.responseMessage && status
+                  ? new Error(`HTTP ${status}: ${providerFacts.responseMessage}`)
+                  : error instanceof Error
+                    ? error
+                    : new Error('The provider reported a failed inference.')
+              throw new ResearchFilmProviderError(
+                {
+                  phase,
+                  purpose,
+                  category,
+                  httpStatus: status,
+                  ...(modelUnavailable && { modelUnavailable: true })
+                },
+                cause
+              )
+            }
             throw error
           })
         filmLog.info('film model response', {
@@ -374,7 +444,6 @@ export async function composeResearchFilm({
           throw new ResearchFilmIncompleteError(
             'Research film generation stopped before completing (max_turn_requests). Try again or select another model.'
           )
-        if (response.stopReason === 'cancelled') retryable = true
         if (response.stopReason !== 'end_turn')
           throw new Error(
             `Research film generation stopped before completing (${response.stopReason}). Try again or select another model.`
@@ -395,16 +464,23 @@ export async function composeResearchFilm({
         filmLog.info('film model retry scheduled', {
           ...fields,
           retry: used + 1,
+          retryCount: attempt + 1,
           delayMs
         })
         // Film requires confirmed runtime cleanup; unconfirmed exits are not retryable.
+        clearTimeout(waitNotice)
+        reportFilmModelWait(requestId, 'retry')
         await delay(delayMs, undefined, { signal })
+      } finally {
+        clearTimeout(waitNotice)
+        reportFilmModelWait(requestId, undefined)
       }
     }
   }
   let replayNotebook: NotebookRunRepository | undefined
   let replayNotebookRoot: string | undefined
   const researchVideoPresentation = createResearchVideoPresentationOwner({
+    uploadVersions,
     onActivityChanged: (sessions) =>
       applicationEvents.publish('research-video:activity-changed', sessions),
     onOutcome: (outcome) =>
@@ -439,9 +515,7 @@ export async function composeResearchFilm({
           branchId: run.messageBranchId,
           status: run.status,
           code: run.script,
-          output: [run.text.stdout, run.text.stderr, run.text.traceback, ...run.text.plain]
-            .filter(Boolean)
-            .join('\n'),
+          output: notebookReplayOutput(run.text),
           language: run.kernelKind,
           recordedAt: run.startedAt
         }))

@@ -114,6 +114,8 @@ const publicError = (error: unknown): string => {
       return 'host.llm call was cancelled.'
     case 'output-limit':
       return `host.llm response exceeded the ${DEFAULT_OUTPUT_LIMIT_BYTES}-byte output limit.`
+    case 'provider-failed':
+      return 'host.llm inference failed.'
     case 'shutting-down':
       return 'host.llm is shutting down.'
     case 'tool-violation':

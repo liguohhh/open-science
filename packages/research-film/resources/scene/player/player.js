@@ -17,6 +17,7 @@ document.documentElement.classList.toggle('render', rendering)
 const initialized = Promise.withResolvers()
 let requestedFrame = null
 let renderTime = 0
+let announced = false
 if (rendering) {
   window.VIDEO_ASSETS = { 'mix.wav': assets.audio }
   window.__ready = initialized.promise
@@ -798,6 +799,10 @@ function enable() {
   if (ready && !failed && frame.style.opacity === '1' && voice.readyState >= 2) {
     clearTimeout(startupTimer)
     if (rendering) initialized.resolve({ W: 1920, H: 1080, duration })
+    else if (!announced && parent !== window) {
+      announced = true
+      parent.postMessage({ type: 'open-science-research-video-ready', duration }, '*')
+    }
     play.disabled = seek.disabled = jump.disabled = false
     el('status').textContent = ''
   }
@@ -852,7 +857,7 @@ async function toggle() {
     voice.pause()
     return
   }
-  if (voice.ended) seekTo(0)
+  if (voice.ended || duration - voice.currentTime <= 1 / 30 + 1e-9) seekTo(0)
   try {
     await voice.play()
   } catch (error) {

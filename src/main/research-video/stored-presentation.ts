@@ -31,6 +31,7 @@ export const researchFilmReceiptSchema = z
     title: z.string().min(1).max(160),
     duration: z.number().positive(),
     scriptScore: z.number().int().min(0).max(9).optional(),
+    visualIssueCount: z.number().int().positive().optional(),
     sessionAppMode: z.enum(['live', 'drawn']).optional()
   })
   .strict()
@@ -117,8 +118,8 @@ export async function readStoredResearchFilm(
       !(await hasResearchFilmOutputs(directory))
     )
       throw error
-    const { id, title, duration, scriptScore, sessionAppMode } = known
-    return { id, title, duration, scriptScore, sessionAppMode }
+    const { id, title, duration, scriptScore, sessionAppMode, visualIssueCount } = known
+    return { id, title, duration, scriptScore, sessionAppMode, visualIssueCount }
   })
   if (!receipt) return undefined
   const directory = join(base, receipt.id)

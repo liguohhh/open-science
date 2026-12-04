@@ -4,6 +4,10 @@ import { diagnosticText, projectDiagnosticError, type DiagnosticTextOptions } fr
 import { AGENT_FRAMEWORK_ID_VALUES, isAgentFrameworkId } from '../../shared/agent-framework-id'
 import { credentialDiagnosticSchema } from '../credential-identity/diagnostic'
 import {
+  isProviderPromptFailureCategory,
+  providerPromptFailureIdPattern
+} from '../../shared/provider-prompt-failure'
+import {
   OPENCODE_CLASSIFICATION_FAILURE_EVENT,
   openCodeClassificationDiagnosticSchema
 } from '../diagnostics/opencode-classification'
@@ -443,7 +447,31 @@ export function projectDiagnosticLog(
     if (isAgentFrameworkId(data.frameworkId)) diagnostic.frameworkId = data.frameworkId
     if (identifier(data.providerId))
       diagnostic.providerId = diagnosticText(data.providerId, options, 200)
-    if (data.purpose === 'correction') diagnostic.purpose = data.purpose
+    if (['initial', 'correction', 'visual-repair'].includes(data.purpose as string))
+      diagnostic.purpose = data.purpose
+    if (
+      typeof data.providerFailureId === 'string' &&
+      providerPromptFailureIdPattern.test(data.providerFailureId)
+    )
+      diagnostic.providerFailureId = diagnosticText(data.providerFailureId, options, 160)
+    if (isProviderPromptFailureCategory(data.providerFailureCategory))
+      diagnostic.providerFailureCategory = data.providerFailureCategory
+    if (
+      typeof data.providerHttpStatus === 'number' &&
+      Number.isInteger(data.providerHttpStatus) &&
+      data.providerHttpStatus >= 400 &&
+      data.providerHttpStatus <= 599
+    )
+      diagnostic.providerHttpStatus = data.providerHttpStatus
+    if (
+      typeof data.animationFile === 'string' &&
+      /^anims\/[a-zA-Z0-9][\w-]{0,100}\.js$/.test(data.animationFile)
+    )
+      diagnostic.animationFile = data.animationFile
+    if (data.animationRole === 'shared' || data.animationRole === 'scene')
+      diagnostic.animationRole = data.animationRole
+    if (['draft', 'correction', 'checkpoint'].includes(data.validationAttempt as string))
+      diagnostic.validationAttempt = data.validationAttempt
     if (['generation', 'speech'].includes(data.workerRole as string))
       diagnostic.workerRole = data.workerRole
     if (data.lane === 0 || data.lane === 1) diagnostic.lane = data.lane
@@ -464,6 +492,8 @@ export function projectDiagnosticLog(
       'alignment',
       'mixing',
       'build',
+      'verifying',
+      'repairing',
       'publishing'
     ]) {
       const ms = stages[phase]

@@ -382,13 +382,19 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
       }
       ensureActive()
       // Only this prompt response owns the outcome; earlier session notices do not.
-      const failure = extractProviderPromptFailure(response._meta)
+      const failure = extractProviderPromptFailure(response._meta, backend.framework.id)
       if (failure === 'invalid')
         throw new RestrictedInferenceError(
           'transport-unavailable',
           'The provider returned an unsupported inference outcome.'
         )
-      if (failure === 'error') throw new Error('The provider reported a failed inference.')
+      if (failure)
+        throw new RestrictedInferenceError(
+          'provider-failed',
+          'The provider reported a failed inference.',
+          undefined,
+          failure
+        )
       if (toolLessBridgeScopeRegistered) {
         const observed = bridge!.unregisterToolLessSession!(sessionId)
         toolLessBridgeScopeRegistered = false
@@ -413,7 +419,8 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
         throw new RestrictedInferenceError(
           error.code,
           error.message,
-          Object.freeze({ ...turnUsage })
+          Object.freeze({ ...turnUsage }),
+          error.providerFailure
         )
       }
       if (turnUsage && error instanceof Error && Object.isExtensible(error)) {

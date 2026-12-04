@@ -1046,13 +1046,24 @@ async function filmStatusForCaller(
   assertFilmCaller(invocation)
   if (invocation.callerContext.location === 'local') return read()
   try {
-    const { result, error, preflightError, generationBlock, progress, canResume, filmStep } =
-      await read()
+    const {
+      result,
+      error,
+      preflightError,
+      generationBlock,
+      progress,
+      canResume,
+      sourceChanged,
+      filmStep,
+      providerFailure
+    } = await read()
     return {
       generationBlock,
       progress,
       canResume,
+      sourceChanged,
       filmStep,
+      providerFailure,
       ...(error && { error: 'Research film generation failed.' }),
       ...(preflightError && { preflightError: 'Research film generation is unavailable.' }),
       ...(result && {
@@ -1061,6 +1072,7 @@ async function filmStatusForCaller(
           title: result.title,
           duration: result.duration,
           scriptScore: result.scriptScore,
+          visualIssueCount: result.visualIssueCount,
           sessionAppMode: result.sessionAppMode
         }
       })
@@ -1205,11 +1217,29 @@ const registerDataContentApplicationCommands = (
           throw new Error('Research film preview is unavailable.')
         }
       },
-      'preview-resources:acquire': (invocation) => {
+      'preview-resources:acquire': async (invocation) => {
         if (invocation.args[0].source === 'local') {
           assertLocalCaller(invocation, 'preview-resources:acquire')
         }
-        return dependencies.managedPreview.acquire(invocation.callerLease, invocation.args[0])
+        const { callerLease, callerContext, args } = invocation
+        const owner = dependencies.managedPreview
+        const resource = await owner.acquire(callerLease, args[0])
+        const sceneCheck = dependencies.researchVideoPresentation?.isSceneVideoFile
+        if (
+          callerContext.surface === 'electron' &&
+          args[0].source === 'local' &&
+          args[0].purpose !== 'download' &&
+          resource.mimeType.split(';')[0] === 'text/html' &&
+          sceneCheck &&
+          owner.markSceneVideo
+        ) {
+          const file = owner.getLocalFile?.(callerLease, resource.id)
+          if (file && (await sceneCheck(file).catch(() => false))) {
+            owner.markSceneVideo(callerLease, resource.id)
+            return { ...resource, sceneVideo: true as const }
+          }
+        }
+        return resource
       },
       'preview-resources:export-research-video': (invocation) => {
         assertElectronOrLocalWebCaller(invocation, 'preview-resources:export-research-video')

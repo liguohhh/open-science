@@ -23,6 +23,8 @@ export const researchVideoProgressSchema = z
     total: z.number().int().positive().optional(),
     completedLines: z.number().int().nonnegative().optional(),
     totalLines: z.number().int().positive().optional(),
+    repairRound: z.number().int().positive().optional(),
+    modelWait: z.enum(['response', 'retry']).optional(),
     startedAt: z.number().finite().nonnegative(),
     endedAt: z.number().finite().nonnegative().optional()
   })

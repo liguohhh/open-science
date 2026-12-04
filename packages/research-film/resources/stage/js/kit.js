@@ -11,6 +11,14 @@
     grid: TK.color.border
   }
   const FONT = TK.font
+  // Keep palette access deterministic for drawings authored with property notation.
+  const palette = Object.freeze(
+    Object.assign((name) => {
+      if (!Object.hasOwn(C, name))
+        throw new Error(`no palette colour '${name}' (colours: ${Object.keys(C).join(', ')})`)
+      return C[name]
+    }, C)
+  )
   let offPalette = null // set per animation while it draws
   // a colour is on-brand when it is a palette colour or one of its tints (toward white) or shades (toward black);
   // natural subject colours count as palette colours. Anything else is reported.
@@ -115,7 +123,6 @@
       [left, y - h - gap],
       [left, y + gap]
     ]
-    for (let col = gap; col + w <= W - gap; col += w + gap) candidates.push([col, H - h - gap])
     const fits = ([bx, by]) =>
       bx >= gap &&
       bx + w <= W - gap &&
@@ -125,7 +132,22 @@
         ([l, top, r, bottom]) =>
           bx + w + gap <= l || r + gap <= bx || by + h + gap <= top || bottom + gap <= by
       )
-    return candidates.find(fits) ?? [right, clamp(y - h / 2, gap, H - h - gap)]
+    const adjacent = candidates.find(fits)
+    if (adjacent) return adjacent
+    // Search the panel between reserved axis labels, data values, and legend text.
+    let nearest,
+      distance = Infinity
+    for (let row = gap; row + h <= H - gap; row += h + gap) {
+      for (let col = gap; col + w <= W - gap; col += w + gap) {
+        const candidate = [col, row]
+        const next = Math.hypot(x - (col + w / 2), y - (row + h / 2))
+        if (next < distance && fits(candidate)) {
+          nearest = candidate
+          distance = next
+        }
+      }
+    }
+    return nearest ?? [right, clamp(y - h / 2, gap, H - h - gap)]
   }
   const lerp = (a, b, p) => a + (b - a) * p
   const hash = (n) => {
@@ -727,11 +749,7 @@
             throw new Error(`no text style '${name}' (styles: ${Object.keys(TK.text).join(', ')})`)
           return `${s.weight} ${s.size}px ${FONT[s.font] || FONT.sans}`
         },
-        color: (name) => {
-          if (!C[name])
-            throw new Error(`no palette colour '${name}' (colours: ${Object.keys(C).join(', ')})`)
-          return C[name]
-        },
+        color: palette,
         tint: (name, a) => mix(name, [255, 255, 255], a),
         shade: (name, a) => mix(name, [0, 0, 0], a),
         // the case's assets (cases/<case>/assets/): SVG markup to inline, decoded images to draw, or a URL
@@ -1427,6 +1445,8 @@
         // camera: brings (o.x, o.y) to the canvas centre (or o.to: [x, y]) at o.zoom (1 = as drawn); what runs past the
         // canvas edge inside it is cropped by the shot, not reported. Draw readouts and labels after it, outside the camera.
         camera(o, fn2) {
+          if (typeof fn2 !== 'function')
+            throw new TypeError('k.camera(options, draw) requires a drawing function.')
           const z = o.zoom ?? 1,
             [tx, ty] = o.to || [W / 2, H / 2]
           g.save()
@@ -1447,6 +1467,8 @@
         },
         // transforms: everything drawn inside fn is moved / scaled / rotated (radians) / faded together
         group(o, fn2) {
+          if (typeof fn2 !== 'function')
+            throw new TypeError('k.group(options, draw) requires a drawing function.')
           g.save()
           g.translate(o.x || 0, o.y || 0)
           if (o.rotate) g.rotate(o.rotate)

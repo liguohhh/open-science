@@ -21,7 +21,6 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator
 } from '@/components/ui/dropdown-menu'
-import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../../../shared/web-caller-location'
 import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -168,7 +167,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
 
   useEffect(() => {
     if (
-      document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) !== 'local' ||
+      isRemoteWebSurface() ||
       item.source !== 'local' ||
       !item.id.startsWith('research-video-') ||
       !item.id.endsWith('-player') ||
@@ -298,10 +297,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
   }
   // Historical scene players can be exported directly from their receipt. Playback in the
   // preview iframe is independent of the isolated renderer that produces the actual frames.
-  const savedFilmDuration =
-    document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) === 'local'
-      ? item.researchFilmDuration
-      : undefined
+  const savedFilmDuration = isRemoteWebSurface() ? undefined : item.researchFilmDuration
   const canExportFilm = video?.key === requestKey || savedFilmDuration !== undefined
   const resolutionLabel = (resolution: ResearchVideoResolution): string => {
     const estimate = researchVideoExportEstimate(resolution, savedFilmDuration ?? video?.duration)
@@ -512,7 +508,14 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
       <iframe
         ref={iframeRef}
         title={t('Preview of {{name}}', { name: item.name })}
-        sandbox="allow-scripts"
+        sandbox={
+          // A per-resource desktop origin separates the Film from the renderer. Only
+          // authorized scene Films need to inspect their generated srcdoc workspace.
+          resourceState.resource.sceneVideo &&
+          resourceState.resource.url.startsWith('open-science-preview://')
+            ? 'allow-scripts allow-same-origin'
+            : 'allow-scripts'
+        }
         referrerPolicy="no-referrer"
         src={resourceState.resource.url}
         className="min-h-0 flex-1 border-0 bg-bg-000"

@@ -44,6 +44,8 @@ export type ManagedPreviewResource = {
   size: number
   mimeType: string
   version: number
+  // The desktop preview authority recognized a published scene Film.
+  sceneVideo?: true
   // Original name from the authorized immutable Version, when one was acquired.
   filename?: string
   // Optional SHA-256 from the main-owned immutable content lease, never a PDF.js fingerprint.

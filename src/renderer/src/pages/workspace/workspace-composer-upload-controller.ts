@@ -830,15 +830,18 @@ export const useWorkspaceComposerUploadController = ({
   const stageFiles = useCallback(
     (files: File[]): void => {
       if (!canStageAttachments || files.length === 0) return
-      if (
-        files.some((file) => imageAttachmentMimeType(file.name, file.type) !== undefined) &&
-        supportsImageInput !== true
-      ) {
-        setError(VISION_MODEL_NOT_CONFIGURED_MESSAGE)
-        return
-      }
-      const intake = planComposerAttachmentIntake(files, attachments.length + transfers.length, t)
-      setError(intake.error, undefined, intake.error ? { title: intake.error } : undefined)
+      const supported =
+        supportsImageInput === true
+          ? files
+          : files.filter((file) => imageAttachmentMimeType(file.name, file.type) === undefined)
+      const omittedImages = supported.length !== files.length
+      const intake = planComposerAttachmentIntake(
+        supported,
+        attachments.length + transfers.length,
+        t
+      )
+      if (omittedImages) setError(VISION_MODEL_NOT_CONFIGURED_MESSAGE)
+      else setError(intake.error, undefined, intake.error ? { title: intake.error } : undefined)
       if (intake.accepted.length === 0) return
       const draftKey = activeDraftKeyRef.current
       clearPastedTextUndo(draftKey)

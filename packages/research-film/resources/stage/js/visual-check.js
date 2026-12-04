@@ -118,7 +118,10 @@ window.__checkFilm = () => {
           scene.id,
           hit.what + ' is ' + hit.by + ' px outside the canvas at ' + hit.t + 's into the scene.',
           script,
-          { textLayout: hit.what.startsWith('text "') || hit.what === '<text>' }
+          {
+            textLayout:
+              hit.what.startsWith('text "') || ['<text>', 'rect', '<rect>'].includes(hit.what)
+          }
         )
       for (const hit of a.diag.cardSpill)
         report(

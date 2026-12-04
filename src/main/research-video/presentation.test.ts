@@ -18,6 +18,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { PersistedChatSession } from '../../shared/session-persistence'
+import { createLinearConversationGraph } from '../../shared/conversation-graph'
 import {
   RESEARCH_FILM_BUSY_MESSAGE,
   type ResearchVideoActiveSession
@@ -25,11 +26,13 @@ import {
 import {
   filmAuthoringCheckpoint,
   PENDING_FILM_OWNER,
+  REPAIR_CANDIDATE_DIRECTORY,
   pendingFilmSchema,
   pendingFilmOwnerSchema
 } from './checkpoint'
 import { createResearchFilmLifecycle } from './lifecycle'
 import { createResearchVideoPresentationOwner } from './presentation'
+import { ResearchFilmProviderError } from './provider-failure'
 import { researchVideoSessionSource, researchVideoGenerationBlock } from './session-source'
 import { researchFilmScopeKey } from './stored-presentation'
 
@@ -223,6 +226,30 @@ it('keeps the previous film available while reviewing a replacement, and withhol
   } finally {
     first.resolve([])
     await owner.close()
+  }
+})
+
+it('retains a published layout warning when reloading the film receipt', async () => {
+  const f = await fixture()
+  const options = {
+    ...f.options,
+    reviewPlayer: vi.fn(async () => [
+      { scene: 'scene-1', textLayout: true, message: 'Two chart labels overlap' }
+    ])
+  }
+  const owner = createResearchVideoPresentationOwner(options)
+  try {
+    await owner.start(request)
+    await vi.waitFor(async () => expect((await owner.status(request)).result).toBeDefined())
+  } finally {
+    await owner.close()
+  }
+
+  const reopened = createResearchVideoPresentationOwner(options)
+  try {
+    expect((await reopened.status(request)).result).toMatchObject({ visualIssueCount: 1 })
+  } finally {
+    await reopened.close()
   }
 })
 
@@ -559,11 +586,14 @@ it.each([undefined, 'scene-video'] as const)(
   }
 )
 
-it('requires a Film scene only when starting scene generation', async () => {
+it('checks for a Film scene during readiness and again before starting generation', async () => {
   const f = await fixture()
   const owner = createResearchVideoPresentationOwner(f.options)
   const scope = { ...request, mode: 'scene-video' as const }
   expect((await owner.status(scope)).preflightError).toBeUndefined()
+  expect((await owner.status({ ...scope, checkReadiness: true })).preflightError).toBe(
+    'This branch needs a film-ready 3D scene.'
+  )
   expect((await owner.start(scope)).preflightError).toBe('This branch needs a film-ready 3D scene.')
   expect(f.options.writeScreenplay).not.toHaveBeenCalled()
   expect(f.options.generate).not.toHaveBeenCalled()
@@ -584,6 +614,81 @@ it('corrects malformed screenplay output once against the same frozen source', a
   expect(f.options.generate).toHaveBeenCalledOnce()
   await owner.close()
 })
+
+it.each(['valid', 'modified', 'legacy'] as const)(
+  'resumes a failed visual revision with %s recovery data',
+  async (recovery) => {
+    const f = await fixture()
+    const base = join(
+      f.options.dataRoot(),
+      'research-video-presentations',
+      researchFilmScopeKey(request)
+    )
+    const pending = join(base, 'pending')
+    const candidate = join(pending, REPAIR_CANDIDATE_DIRECTORY)
+    const failure = new ResearchFilmProviderError(
+      { phase: 'screenplay', purpose: 'visual-repair', category: 'service' },
+      new Error('The provider reported a failed inference.')
+    )
+    const reviewPlayer = vi
+      .fn<NonNullable<Options['reviewPlayer']>>()
+      .mockResolvedValueOnce([
+        { scene: 'scene-1', textLayout: true, message: 'The title overlaps the chart.' }
+      ])
+      .mockResolvedValue([])
+    f.options.writeScreenplay.mockResolvedValueOnce(script).mockRejectedValueOnce(failure)
+    const options = { ...f.options, reviewPlayer }
+    let owner = createResearchVideoPresentationOwner(options)
+    try {
+      await owner.start(request)
+      await vi.waitFor(async () =>
+        expect(await owner.status(request)).toMatchObject({
+          filmStep: 5,
+          progress: { phase: 'failed' },
+          providerFailure: failure.failure
+        })
+      )
+      await owner.close()
+      const manifest = JSON.parse(await readFile(join(candidate, 'manifest.json'), 'utf8'))
+      expect(manifest).toMatchObject({
+        visualRepairs: 1,
+        visualIssues: [{ scene: 'scene-1', textLayout: true }],
+        fingerprints: expect.arrayContaining([['output/player.html', expect.any(String)]])
+      })
+      await expect(readFile(join(base, 'latest.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+      if (recovery === 'modified')
+        await writeFile(join(candidate, manifest.draftId, 'output/player.html'), 'modified')
+      if (recovery === 'legacy') await rm(candidate, { recursive: true })
+      owner = createResearchVideoPresentationOwner(options)
+      expect(await owner.status(request)).toMatchObject({
+        canResume: true,
+        filmStep: 5,
+        providerFailure: failure.failure
+      })
+      await owner.start({ ...request, resume: true })
+      await vi.waitFor(async () => expect((await owner.status(request)).result).toBeDefined())
+      expect(f.options.generate).toHaveBeenCalledTimes(2)
+      expect(reviewPlayer).toHaveBeenCalledTimes(2)
+      if (recovery === 'valid') {
+        expect(f.options.generate.mock.calls[1][2]).toBeUndefined()
+        expect(f.options.writeScreenplay.mock.calls[2][2]).toMatchObject({
+          purpose: 'visual-repair',
+          error: 'Scene scene-1: The title overlaps the chart.'
+        })
+      } else {
+        expect(f.options.generate.mock.calls[1][2]).toBeTypeOf('function')
+        expect(f.options.writeScreenplay).toHaveBeenCalledTimes(2)
+      }
+      const result = (await owner.status(request)).result!
+      expect(result.id).toBe(manifest.operationId)
+      await expect(
+        readdir(join(base, result.id, REPAIR_CANDIDATE_DIRECTORY))
+      ).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      await owner.close()
+    }
+  }
+)
 
 it('resumes an interrupted scene after restart using the validated screenplay and helper', async () => {
   const f = await fixture()
@@ -1429,6 +1534,57 @@ it('reuses a large screenplay checkpoint when resuming after a failed build', as
   expect(f.options.generate).toHaveBeenCalledTimes(2)
   expect((await reopened.status(request)).canResume).toBeUndefined()
   await reopened.close()
+})
+
+it('restores a cancelled checkpoint on either route and detects a changed branch source', async () => {
+  const f = await fixture()
+  let messages = session.messages
+  const makeSession = (): PersistedChatSession => ({
+    ...session,
+    messages,
+    conversationGraph: createLinearConversationGraph({
+      sessionId: session.id,
+      messages,
+      createdAt: 1,
+      updatedAt: 2
+    })
+  })
+  f.options.loadSession = async () => makeSession()
+  const branchId = makeSession().conversationGraph!.branches[0].id
+  const explicit = { ...request, branchId }
+  f.options.writeScreenplay.mockImplementation(async (_source, signal) => {
+    signal.throwIfAborted()
+    return await new Promise<string>((_resolve, reject) =>
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    )
+  })
+  const first = createResearchVideoPresentationOwner(f.options)
+  await first.start(request)
+  await vi.waitFor(() => expect(f.options.writeScreenplay).toHaveBeenCalledOnce())
+  expect(await first.status(explicit)).toMatchObject({ progress: { phase: 'writing' } })
+  first.cancel(explicit)
+  await vi.waitFor(() => expect(f.release).toHaveBeenCalledOnce())
+  await first.close()
+  const reopened = createResearchVideoPresentationOwner(f.options)
+  try {
+    const restored = await reopened.status(request)
+    expect(restored).toMatchObject({
+      canResume: true,
+      filmStep: 2,
+      progress: { phase: 'cancelled' }
+    })
+    expect(await reopened.status(explicit)).toEqual(restored)
+    messages = [
+      ...messages,
+      { ...messages[0], id: 'follow-up', content: 'Compare with the new baseline.' }
+    ]
+    const changed = await reopened.status(explicit)
+    expect(changed.sourceChanged).toBe(true)
+    expect(changed.canResume).toBeUndefined()
+    expect(changed.progress).toBeUndefined()
+  } finally {
+    await reopened.close()
+  }
 })
 
 it('does not persist a checkpoint whose JSON escaping exceeds the recovery budget', async () => {

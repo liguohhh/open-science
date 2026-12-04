@@ -1,8 +1,21 @@
 import { expect, it } from 'vitest'
 import type { PersistedChatSession } from '../../shared/session-persistence'
-import { operationReplaySource } from './replay-source'
+import { notebookReplayOutput, operationReplaySource } from './replay-source'
 import { researchVideoGenerationBlock } from './session-source'
 const request = { projectId: 'p', sessionId: 's', mode: 'operation-replay' as const }
+
+it('preserves the failed Notebook command output once when stderr is also stored as plain text', () => {
+  const stderr = 'cat: t03-missing.csv: No such file or directory'
+  expect(
+    notebookReplayOutput({
+      stdout: 'Started\n',
+      stderr: stderr + '\n',
+      traceback: '',
+      plain: [stderr, 'The command stopped.']
+    })
+  ).toBe(['Started', stderr, 'The command stopped.'].join('\n'))
+})
+
 it('keeps attachment-only input, distinguishes automatic messages and joins only attributable records', () => {
   const session = {
     id: 's',

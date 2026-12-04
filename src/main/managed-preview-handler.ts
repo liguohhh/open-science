@@ -196,7 +196,13 @@ const createManagedPreviewProtocolHandler = (
       headers.set('x-content-type-options', 'nosniff')
       headers.set('access-control-allow-origin', '*')
       if (resource.mimeType.split(';', 1)[0]?.trim().toLowerCase() === 'text/html') {
-        headers.set('content-security-policy', HTML_PREVIEW_CSP)
+        headers.set(
+          'content-security-policy',
+          'sceneVideo' in resource && resource.sceneVideo
+            ? HTML_PREVIEW_CSP.replace("connect-src 'none'", 'connect-src data: blob:') +
+                '; frame-src about:'
+            : HTML_PREVIEW_CSP
+        )
       }
 
       return new Response(fileResponse.body, {

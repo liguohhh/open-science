@@ -8,6 +8,7 @@ import { createDesktopNativeHandler } from './desktop-native-electron'
 
 const mocks = vi.hoisted(() => ({
   metrics: vi.fn(),
+  path: vi.fn(),
   open: vi.fn(),
   save: vi.fn(),
   message: vi.fn(),
@@ -20,7 +21,7 @@ const mocks = vi.hoisted(() => ({
   external: vi.fn()
 }))
 vi.mock('electron', () => ({
-  app: { getAppMetrics: mocks.metrics },
+  app: { getAppMetrics: mocks.metrics, getPath: mocks.path },
   shell: { openPath: mocks.openPath, showItemInFolder: mocks.reveal, openExternal: mocks.external },
   BrowserWindow: { getAllWindows: mocks.windows, fromWebContents: mocks.parent },
   dialog: { showOpenDialog: mocks.open, showSaveDialog: mocks.save, showMessageBox: mocks.message }
@@ -94,6 +95,32 @@ describe('native operations requested by the Node runtime', () => {
       )
     ).rejects.toThrow('no longer available')
     expect(mocks.open).not.toHaveBeenCalled()
+  })
+
+  it('releases the native sheet after cancel and permits reopening an MP4 save panel', async () => {
+    const value = setup()
+    const cancelled = Promise.withResolvers<{ canceled: true }>()
+    mocks.path.mockReturnValue(tmpdir())
+    mocks.save.mockReturnValueOnce(cancelled.promise).mockResolvedValueOnce({ canceled: true })
+    const request = {
+      kind: 'native-request' as const,
+      id: 1,
+      clientId: value.clientId,
+      request: { operation: 'save-dialog' as const, options: { defaultPath: 'film.mp4' } }
+    }
+    const first = value.handler(request, value.signal.signal)
+    await expect(value.handler({ ...request, id: 2 }, value.signal.signal)).rejects.toThrow(
+      'A file dialog is already open.'
+    )
+    cancelled.resolve({ canceled: true })
+    await first
+    await expect(value.handler({ ...request, id: 3 }, value.signal.signal)).resolves.toEqual({
+      canceled: true
+    })
+    expect(mocks.save).toHaveBeenCalledTimes(2)
+    expect(mocks.save).toHaveBeenLastCalledWith(value.window, {
+      defaultPath: process.platform === 'darwin' ? join(tmpdir(), 'film.mp4') : 'film.mp4'
+    })
   })
 
   it.each(['release', 'disconnect'] as const)(

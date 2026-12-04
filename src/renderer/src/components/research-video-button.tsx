@@ -108,10 +108,12 @@ function readFilmStatus(
 
 function FilmErrorNotice({
   summary,
-  detail
+  detail,
+  hint
 }: {
   summary: string
   detail: string
+  hint?: string
 }): React.JSX.Element {
   const { t } = useTranslation()
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
@@ -122,6 +124,7 @@ function FilmErrorNotice({
         tone="amber"
         role="alert"
         title={summary}
+        description={hint}
         diagnosticsLabel={t('Details')}
         errorCode={detail}
         className="[&_pre]:max-h-40 [&_pre]:overflow-auto [&_pre]:overscroll-contain [&_pre]:select-text"
@@ -323,6 +326,9 @@ function ResearchVideoModeButton({
 
   const [open, setOpen] = useState(Boolean(onDismiss))
   const request = filmRequest(projectId, sessionId, viewedBranchId, mode)
+  const readinessScope = JSON.stringify([viewedBranchId, mode])
+  const [checkedReadiness, setCheckedReadiness] = useState<string>()
+  const checkingReadiness = checkedReadiness !== readinessScope
   const deletionScope = mode
   const [deletionTarget, setDeletionTarget] = useState<string>()
   const confirmDeletion = deletionTarget === deletionScope
@@ -370,6 +376,7 @@ function ResearchVideoModeButton({
     setErrors({})
     setReadErrors({})
     setModel(undefined)
+    setCheckedReadiness(undefined)
   }
   const setStatus = (next: ResearchVideoPresentationStatus): void => {
     statusVersion.current[mode]++
@@ -445,7 +452,7 @@ function ResearchVideoModeButton({
       'Narration installation did not finish. Retry to continue.'
     )
   }
-  const failure = errors[mode] || status.error
+  const failure = status.sourceChanged ? undefined : errors[mode] || status.error
   const statusReadFailure = !failure && readErrors[mode]
   const preflight = status.preflightError
   const knownPreflight = preflight && Object.hasOwn(preflightMessages, preflight)
@@ -460,6 +467,37 @@ function ResearchVideoModeButton({
   const diagnostic = blocked
     ? !busy && !status.generationBlock && !knownPreflight && preflight
     : failure || statusReadFailure
+  const providerFailure = failure && !blocked ? status.providerFailure : undefined
+  const modelFailureTitle =
+    providerFailure?.phase === 'screenplay'
+      ? providerFailure.purpose === 'visual-repair'
+        ? t('The model failed while revising the script after visual review.')
+        : t('The model failed while writing the film script.')
+      : undefined
+  const providerHint = providerFailure?.modelUnavailable
+    ? t('The selected model is unavailable. Select another model in Settings.')
+    : providerFailure?.category === 'auth'
+      ? t('Check the model provider API key or credentials, then retry.')
+      : providerFailure?.category === 'quota'
+        ? t('Check the model provider plan, quota or account balance, then retry.')
+        : undefined
+  const animationFailure = failure && !blocked ? status.animationFailure : undefined
+  const animationDetail = animationFailure
+    ? animationFailure.role === 'shared'
+      ? t('Shared animation {{file}} could not be compiled ({{completed}}/{{total}} complete).', {
+          file: animationFailure.animationFile,
+          completed: animationFailure.completed,
+          total: animationFailure.total
+        })
+      : t('Scene animation {{file}} could not be compiled ({{completed}}/{{total}} complete).', {
+          file: animationFailure.animationFile,
+          completed: animationFailure.completed,
+          total: animationFailure.total
+        })
+    : undefined
+  const diagnosticDetail = [modelFailureTitle, providerHint, animationDetail, diagnostic]
+    .filter(Boolean)
+    .join('\n')
   const needsScene = !status.generationBlock && preflight === RESEARCH_FILM_SCENE_REQUIRED
   const modelSettingsAvailable =
     !needsScene &&
@@ -587,6 +625,9 @@ function ResearchVideoModeButton({
             [mode]: error instanceof Error ? error.message : String(error)
           }))
       })
+      .finally(() => {
+        if (current) setCheckedReadiness(readinessScope)
+      })
     return () => {
       current = false
     }
@@ -594,7 +635,7 @@ function ResearchVideoModeButton({
   useEffect(() => {
     if (open && filmAvailable) return checkSelectedReadiness()
     return undefined
-  }, [open, filmAvailable, viewedBranchId])
+  }, [open, filmAvailable, viewedBranchId, mode])
   const selectMode = (next: ResearchFilmMode): void => {
     if (next === mode) return
     wasDeleting.current = false
@@ -602,6 +643,7 @@ function ResearchVideoModeButton({
     setConfirmDeletion(false)
     setConfirmRegeneration(false)
     setModel(undefined)
+    setCheckedReadiness(undefined)
     setMode(next)
   }
   const generate = async (regenerate = false, resume = false): Promise<void> => {
@@ -729,6 +771,7 @@ function ResearchVideoModeButton({
     setOpen(false)
   }
   const openDialog = (): void => {
+    setCheckedReadiness(undefined)
     setMode(mode)
     setOpen(true)
   }
@@ -863,7 +906,7 @@ function ResearchVideoModeButton({
                         {t('Cancel')}
                       </Button>
                       <Button
-                        disabled={pending || Boolean(blocked)}
+                        disabled={pending || checkingReadiness || Boolean(blocked)}
                         onClick={() => {
                           setConfirmRegeneration(false)
                           void generate(true)
@@ -896,7 +939,7 @@ function ResearchVideoModeButton({
                           ref={regenerateRef}
                           variant={status.canResume || status.result ? 'ghost' : 'default'}
                           size="sm"
-                          disabled={pending || Boolean(blocked)}
+                          disabled={pending || checkingReadiness || Boolean(blocked)}
                           title={blocked}
                           className="ml-auto"
                           onClick={() =>
@@ -905,7 +948,7 @@ function ResearchVideoModeButton({
                               : void generate()
                           }
                         >
-                          {pending ? (
+                          {pending || checkingReadiness ? (
                             <Loader2 className="animate-spin" aria-hidden="true" />
                           ) : (
                             <RotateCcw aria-hidden="true" />
@@ -1058,16 +1101,27 @@ function ResearchVideoModeButton({
               )}
               {diagnostic && (
                 <FilmErrorNotice
-                  key={diagnostic}
-                  detail={diagnostic}
+                  key={diagnosticDetail}
+                  detail={diagnosticDetail}
+                  hint={providerHint}
                   summary={
                     statusReadFailure && diagnostic === statusReadFailure
                       ? t('Could not retrieve generation status.')
-                      : Object.hasOwn(filmErrors, diagnostic)
-                        ? filmErrors[diagnostic]
-                        : t('Research video failed')
+                      : (modelFailureTitle ??
+                        (Object.hasOwn(filmErrors, diagnostic)
+                          ? filmErrors[diagnostic]
+                          : t('Research video failed')))
                   }
                 />
+              )}
+              {providerFailure?.modelUnavailable &&
+                renderSettingsButton(
+                  t('Select a model in Settings before generating a research film.')
+                )}
+              {status.sourceChanged && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  {t('The conversation has changed. Start generation to use the latest source.')}
+                </p>
               )}
               {playableResult && (
                 <section className="space-y-4" aria-label={t('Research film ready')}>
@@ -1090,6 +1144,13 @@ function ResearchVideoModeButton({
                         </span>
                       )}
                     </div>
+                    {playableResult.visualIssueCount !== undefined && (
+                      <ErrorNotice
+                        inline
+                        level="warning"
+                        description={t('Some labels or graphics may overlap or be cut off.')}
+                      />
+                    )}
                     {playableResult.sessionAppMode && (
                       <p className="text-xs text-muted-foreground">
                         {playableResult.sessionAppMode === 'live'

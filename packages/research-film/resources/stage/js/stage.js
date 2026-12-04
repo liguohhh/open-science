@@ -423,7 +423,43 @@
     return b
   })
   const other = h('a', { href: `?ar=${TALL ? '16x9' : '9x16'}` }, TALL ? '→ 16:9' : '→ 9:16')
-  document.getElementById('controls').append(play, bar, time, ...nav, other)
+  const mute = h('button', { 'aria-pressed': 'false' }, 'Mute')
+  mute.onclick = () => {
+    audio.muted = !audio.muted
+    mute.textContent = audio.muted ? 'Unmute' : 'Mute'
+    mute.setAttribute('aria-pressed', String(audio.muted))
+  }
+  const speed = h('select', { 'aria-label': 'Playback speed' })
+  for (const rate of [0.75, 1, 1.25, 1.5, 2]) speed.add(new Option(rate + '×', String(rate)))
+  speed.value = '1'
+  speed.onchange = () => {
+    audio.playbackRate = Number(speed.value)
+  }
+  const captionsToggle = h('button', { 'aria-pressed': 'true' }, 'Captions')
+  captionsToggle.onclick = () => {
+    const visible = captionsToggle.getAttribute('aria-pressed') !== 'true'
+    captionsToggle.setAttribute('aria-pressed', String(visible))
+    capBox.style.visibility = visible ? '' : 'hidden'
+  }
+  const sourceDialog = h('dialog', { 'aria-label': 'Source message' })
+  sourceDialog.style.cssText =
+    'max-width:min(42rem,90vw);max-height:75vh;overflow:auto;padding:1rem;white-space:pre-wrap'
+  const sourceText = h('p', {})
+  const closeSource = h('button', {}, 'Close')
+  closeSource.onclick = () => sourceDialog.close()
+  sourceDialog.append(sourceText, closeSource)
+  document.body.append(sourceDialog)
+  const sourceButton = h('button', {}, 'View source')
+  sourceButton.onclick = () => {
+    const scene = TL.scenes.findLast((scene) => scene.start <= audio.currentTime)
+    const message = scene && S.thread.querySelector(`.osk-msg[data-i="${scene.msg}"]`)
+    sourceText.textContent = message?.innerText || 'No source message is available.'
+    if (requested) stop()
+    sourceDialog.showModal()
+  }
+  document
+    .getElementById('controls')
+    .append(play, bar, time, mute, speed, captionsToggle, sourceButton, ...nav, other)
   let frame = 0,
     requested = false
   const status = h('span', { role: 'status' })
@@ -457,7 +493,6 @@
     try {
       await window.__ready
       if (!requested) return
-      if (audio.ended || audio.currentTime >= TL.duration) go(0)
       await clock.play()
       if (!requested) {
         audio.pause()

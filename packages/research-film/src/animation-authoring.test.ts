@@ -134,6 +134,90 @@ it('corrects invalid script syntax once without executing generated code in Node
   expect(await readFile(join(root, 'anims/hook.js'), 'utf8')).toBe('satellite(k);')
 })
 
+it('corrects the missing drawing callback from the T02 camera failure before rendering', async () => {
+  const root = await directory()
+  const writer = vi
+    .fn()
+    .mockResolvedValueOnce('function satellite(k) { k.circle(60, 60, 20); }')
+    .mockResolvedValueOnce('satellite(k); k.camera({ x: 60, y: 60, zoom: 1.1 });')
+    .mockResolvedValueOnce('k.camera({ x: 60, y: 60, zoom: 1.1 }, () => satellite(k));')
+
+  await writeResearchVideoAnimations(original, root, writer, new AbortController().signal)
+
+  expect(writer.mock.calls[2][2]).toMatchObject({
+    error: expect.stringContaining('anims/hook.js: k.camera(options, draw)')
+  })
+  expect(await readFile(join(root, 'anims/hook.js'), 'utf8')).toContain('() => satellite(k)')
+})
+
+it('corrects a mismatched numeric cue before building audio or a player', async () => {
+  const root = await directory()
+  const spec = structuredClone(original)
+  spec.scenes[0].lines = [{ caption: 'Measured on day 4.' }]
+  const writer = vi
+    .fn()
+    .mockResolvedValueOnce('function satellite(k) {}')
+    .mockResolvedValueOnce('k.cue("0:four");')
+    .mockResolvedValueOnce('k.cue("0:4");')
+  await writeResearchVideoAnimations(spec, root, writer, new AbortController().signal)
+  expect(writer.mock.calls[2][2].error).toContain('caption line 0 ("Measured on day 4.")')
+  expect(await readFile(join(root, 'anims/hook.js'), 'utf8')).toBe('k.cue("0:4");')
+})
+
+it('requires executable Session App usage when the screenplay includes the module', async () => {
+  const root = await directory()
+  const writer = vi
+    .fn()
+    .mockResolvedValueOnce('function satellite(k) {}')
+    .mockResolvedValueOnce('k.text("window.APP.chart(k.ctx)", 30, 30);')
+    .mockResolvedValueOnce('window.APP.chart(k.ctx);')
+  await writeResearchVideoAnimations(
+    { ...original, libs: ['libs/app.js'] } as typeof original,
+    root,
+    writer,
+    new AbortController().signal
+  )
+  expect(writer.mock.calls[2][2].error).toContain('Displaying the call as text')
+  expect(await readFile(join(root, 'anims/hook.js'), 'utf8')).toBe('window.APP.chart(k.ctx);')
+})
+
+it('classifies markup only after a syntax failure and preserves legal JavaScript', async () => {
+  const root = await directory()
+  const writer = vi
+    .fn()
+    .mockResolvedValueOnce('  ```svg\n<SVG />\n```')
+    .mockResolvedValueOnce('function satellite(k) { k.rect(0, 0, 10, 10); }')
+    .mockResolvedValueOnce('const svg = `<svg></svg>`; if (1 < 2 && svg) satellite(k);')
+  const report = vi.fn()
+  await writeResearchVideoAnimations(
+    original,
+    root,
+    writer,
+    new AbortController().signal,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    report
+  )
+  expect(writer).toHaveBeenCalledTimes(3)
+  expect(writer.mock.calls[1][2].error).toMatch(
+    /anims\/satellite\.js.*shared drawing functions.*raw SVG or HTML markup/
+  )
+  expect(report).toHaveBeenCalledOnce()
+  expect(report).toHaveBeenCalledWith(
+    expect.objectContaining({
+      animationFile: 'anims/satellite.js',
+      role: 'shared',
+      category: 'markup',
+      completed: 0,
+      total: 2
+    }),
+    'draft'
+  )
+  expect(await readFile(join(root, 'anims/hook.js'), 'utf8')).toContain('1 < 2')
+})
+
 it.each(['../escape.js', 'anims/../escape.js', 'C:\\escape.js', 'anims/SATELLITE.js'])(
   'rejects unsafe or conflicting animation paths before asking the model: %s',
   async (script) => {
