@@ -529,7 +529,7 @@ export function createResearchVideoPresentationOwner(options: {
     }
     const record = (step: number, completed?: number, total?: number): void => {
       if (signal.aborted) return
-      filmStep = Math.max(step, replayStep)
+      filmStep = step
       if (
         step < replayStep ||
         (step === 3 && replayStep === 3 && (completed ?? 0) < (saved?.completed ?? 0))
@@ -1014,7 +1014,7 @@ export function createResearchVideoPresentationOwner(options: {
                   phase: 'writing',
                   startedAt,
                   modelWait: states.get(key)?.progress?.modelWait,
-                  completed: Math.max(completed, saved?.completed ?? 0),
+                  completed,
                   total
                 }
               })
@@ -1136,6 +1136,7 @@ export function createResearchVideoPresentationOwner(options: {
         lease = undefined
         void error.exited.then(() => held.release())
       }
+      const interruptedProgress = states.get(key)?.progress
       const failureStatus: ResearchVideoPresentationStatus =
         !admitted && !cancelled
           ? {
@@ -1146,7 +1147,11 @@ export function createResearchVideoPresentationOwner(options: {
               progress: {
                 phase: cancelled ? 'cancelled' : 'failed',
                 startedAt,
-                endedAt: Date.now()
+                endedAt: Date.now(),
+                ...(filmStep === 3 && {
+                  completed: interruptedProgress?.completed,
+                  total: interruptedProgress?.total
+                })
               },
               ...(!cancelled
                 ? {
@@ -1170,6 +1175,11 @@ export function createResearchVideoPresentationOwner(options: {
       }
       await writes.catch(() => {})
       if (base && saved && !diskFailure && (checkpointStarted || !cancelled || closed)) {
+        if (!saved.built && checkpointStarted) {
+          saved.step = filmStep
+          saved.completed = filmStep === 3 ? interruptedProgress?.completed : undefined
+          saved.total = filmStep === 3 ? interruptedProgress?.total : undefined
+        }
         saved.updatedAt = Date.now()
         await diskStep(() => savePendingFilm(base!, saved!), true).catch(() =>
           log.info('film checkpoint write failed', { ...context(), phase: stage })

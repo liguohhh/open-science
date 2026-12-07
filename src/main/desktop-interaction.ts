@@ -21,7 +21,7 @@ import type { dialog, shell, WebContents, BrowserWindow, Notification } from 'el
 export type DesktopInteraction = Readonly<{
   cliLauncherEnvironment: () => CliLauncherEnv
   installPackageQuitGuard: (active: () => boolean, blocked: () => void) => () => void
-  notificationCtor: typeof Notification
+  notificationCtor?: typeof Notification
   hasFocusedWindow: () => boolean
   hasWindow: () => boolean
   checkResearchVideoHtml?: (

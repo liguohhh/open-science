@@ -30,8 +30,7 @@ let needsReset = false
 let resetting: Promise<void> | undefined
 let resetTimedOut = false
 let playerMounted = false
-let allowSceneBlobs = false
-let activePlayerUrl: string | undefined
+let activePlayer: { url: string; allowBlobs: boolean } | undefined
 
 const acquireRenderSlot = async (signal: AbortSignal): Promise<void> => {
   signal.throwIfAborted()
@@ -63,8 +62,7 @@ const resetRenderSession = async (
   if (resetTimedOut) throw error
   const pending = (resetting ??= Promise.resolve()
     .then(async () => {
-      allowSceneBlobs = false
-      activePlayerUrl = undefined
+      activePlayer = undefined
       if (playerMounted) {
         isolated.protocol.unhandle('https')
         playerMounted = false
@@ -94,9 +92,9 @@ const createRenderSession = (): Electron.Session => {
   isolated.webRequest.onBeforeRequest((details, callback) =>
     callback({
       cancel:
-        details.url !== activePlayerUrl &&
+        details.url !== activePlayer?.url &&
         !details.url.startsWith('data:') &&
-        !(allowSceneBlobs && details.url.startsWith('blob:'))
+        !(activePlayer?.allowBlobs && details.url.startsWith('blob:'))
     })
   )
   return isolated
@@ -108,17 +106,37 @@ export const readResearchVideoExportProgress = (request: {
 
 type FilmStage = { duration: number; W: number; H: number }
 type FilmViewport = { width: number; height: number }
+type FilmPlayerInspector<T> = (
+  window: BrowserWindow,
+  metadata: FilmStage,
+  setupSignal: AbortSignal,
+  viewport: FilmViewport
+) => Promise<T>
+
+class FilmPlayerLoadError extends Error {
+  constructor(
+    readonly code: 'ERR_FAILED' | 'ERR_ABORTED',
+    cause: Error
+  ) {
+    super(cause.message, { cause })
+  }
+}
+
+function classifyPlayerLoadError(error: unknown): FilmPlayerLoadError | undefined {
+  if (!(error instanceof Error)) return undefined
+  const code = (error as NodeJS.ErrnoException).code
+  if (code === 'ERR_FAILED' || code === 'ERR_ABORTED') return new FilmPlayerLoadError(code, error)
+  const reported = /^(ERR_FAILED|ERR_ABORTED) \(-[23]\) loading /u.exec(error.message)?.[1]
+  if (reported === 'ERR_FAILED' || reported === 'ERR_ABORTED')
+    return new FilmPlayerLoadError(reported, error)
+  return undefined
+}
 
 /** A single isolated partition is shared by HTML review and MP4 capture. */
 async function withFilmPlayer<T>(
   htmlPath: string,
   signal: AbortSignal,
-  inspectPlayer: (
-    window: BrowserWindow,
-    metadata: FilmStage,
-    setupSignal: AbortSignal,
-    viewport: FilmViewport
-  ) => Promise<T>,
+  inspectPlayer: FilmPlayerInspector<T>,
   resolution?: ResearchVideoResolution,
   aspect: '16x9' | '9x16' = '16x9',
   sceneVideo = false
@@ -136,12 +154,7 @@ async function withFilmPlayer<T>(
 async function openFilmPlayer<T>(
   htmlPath: string,
   signal: AbortSignal,
-  inspectPlayer: (
-    window: BrowserWindow,
-    metadata: FilmStage,
-    setupSignal: AbortSignal,
-    viewport: FilmViewport
-  ) => Promise<T>,
+  inspectPlayer: FilmPlayerInspector<T>,
   resolution?: ResearchVideoResolution,
   aspect: '16x9' | '9x16' = '16x9',
   sceneVideo = false
@@ -154,14 +167,42 @@ async function openFilmPlayer<T>(
   assertResearchVideoPlayerSize(Buffer.byteLength(html))
   if (!html.includes('<meta name="open-science-research-video" content="1">'))
     throw new Error('Not a supported research video player')
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await inspectFilmPlayer(
+        html,
+        setupSignal,
+        inspectPlayer,
+        resolution,
+        aspect,
+        sceneVideo
+      )
+    } catch (error) {
+      if (!(error instanceof FilmPlayerLoadError)) throw error
+      setupSignal.throwIfAborted()
+      if (attempt > 0) throw error.cause
+      log.info('film review load retry', { code: error.code, aspect, retryCount: 1 })
+    }
+  }
+}
+
+async function inspectFilmPlayer<T>(
+  html: string,
+  setupSignal: AbortSignal,
+  inspectPlayer: FilmPlayerInspector<T>,
+  resolution: ResearchVideoResolution | undefined,
+  aspect: '16x9' | '9x16',
+  sceneVideo: boolean
+): Promise<T> {
   const isolated = (renderSession ??= createRenderSession())
-  if (needsReset) await resetRenderSession(isolated, signal)
-  signal.throwIfAborted()
+  if (needsReset) await resetRenderSession(isolated, setupSignal)
+  setupSignal.throwIfAborted()
   const width = aspect === '9x16' ? 1080 : 1920
   const height = aspect === '9x16' ? 1920 : 1080
   const playerUrl = `https://research-video.invalid/player?render&ar=${aspect}&job=${randomUUID()}`
   let activeWindow: BrowserWindow | undefined
   needsReset = true
+  activePlayer = { url: playerUrl, allowBlobs: sceneVideo }
   try {
     isolated.protocol.handle(
       'https',
@@ -177,8 +218,6 @@ async function openFilmPlayer<T>(
         })
     )
     playerMounted = true
-    allowSceneBlobs = sceneVideo
-    activePlayerUrl = playerUrl
     const window = (activeWindow = new BrowserWindow({
       show: false,
       width,
@@ -207,8 +246,13 @@ async function openFilmPlayer<T>(
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     window.webContents.on('will-navigate', (event) => event.preventDefault())
     const renderCall = <T>(call: () => Promise<T>): Promise<T> => waitForFilmStep(setupSignal, call)
-    await renderCall(() => window.loadURL(playerUrl))
-    signal.throwIfAborted()
+    try {
+      await renderCall(() => window.loadURL(playerUrl))
+    } catch (error) {
+      setupSignal.throwIfAborted()
+      throw classifyPlayerLoadError(error) ?? error
+    }
+    setupSignal.throwIfAborted()
     const metadata = (await renderCall(() =>
       window.webContents.executeJavaScript('window.__ready')
     )) as FilmStage | null | undefined
@@ -224,9 +268,10 @@ async function openFilmPlayer<T>(
       metadata.duration > 3600
     )
       throw new Error('Invalid research video stage')
-    signal.throwIfAborted()
+    setupSignal.throwIfAborted()
     return await inspectPlayer(window, metadata, setupSignal, viewport)
   } finally {
+    activePlayer = undefined
     if (activeWindow && !activeWindow.isDestroyed()) activeWindow.destroy()
     await resetRenderSession(isolated).catch((error: unknown) =>
       log.warn('Failed to clear Film browser data', diagnosticErrorFields(error))

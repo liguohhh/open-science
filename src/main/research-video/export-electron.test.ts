@@ -191,6 +191,38 @@ it('keeps a completed export when browser data cleanup fails', async () => {
   }
 })
 
+it('clears failed review navigation before retrying in a new hidden window', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'film-retry-window-'))
+  const htmlPath = join(root, 'player.html')
+  const loaded: string[] = []
+  const first = new Error("ERR_FAILED (-2) loading 'https://research-video.invalid/player'")
+  electron.loadURL
+    .mockImplementationOnce(async (url) => {
+      loaded.push(url)
+      throw first
+    })
+    .mockImplementationOnce(async (url) => {
+      expect(electron.destroy.mock.invocationCallOrder.at(-1)).toBeLessThan(
+        electron.clearData.mock.invocationCallOrder.at(-1)!
+      )
+      expect(url).not.toBe(loaded[0])
+    })
+  electron.executeJavaScript
+    .mockResolvedValueOnce({ W: 1920, H: 1080, duration: 1 })
+    .mockResolvedValueOnce({ issues: [], frames: [{ scene: 'hook', time: 0 }] })
+  try {
+    await writeFile(htmlPath, '<meta name="open-science-research-video" content="1">')
+    await expect(
+      checkResearchVideoHtml(
+        { htmlPath, includeFrames: false, sceneVideo: true },
+        new AbortController().signal
+      )
+    ).resolves.toEqual({ issues: [], frames: [] })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 it('cancels a player load that never settles after its window is destroyed', async () => {
   const root = await mkdtemp(join(tmpdir(), 'film-stuck-window-'))
   const htmlPath = join(root, 'player.html')

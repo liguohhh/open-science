@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 // A replacement draft was unavailable. An already checked playable draft can still be used.
 export class ResearchFilmDraftError extends Error {}
 
@@ -21,20 +23,30 @@ export async function writeWithResearchFilmCorrection<T>(
   checkpoint?: FilmAuthoringCheckpoint,
   key = 'screenplay',
   feedback?: string,
-  serialize?: (parsed: T, output: string) => string
+  serialize?: (parsed: T, output: string) => string,
+  cacheVisualRepair = false
 ): Promise<T> {
   const saved = await checkpoint?.read(key)
-  if (saved !== undefined && !feedback) {
+  const repairKey =
+    feedback && checkpoint && cacheVisualRepair
+      ? 'visual-repair:' +
+        createHash('sha256')
+          .update(JSON.stringify([key, saved, feedback]))
+          .digest('hex')
+      : undefined
+  const cached = repairKey ? await checkpoint?.read(repairKey) : feedback ? undefined : saved
+  if (cached !== undefined) {
     let validated: { value: T } | undefined
     try {
-      validated = { value: await validate(saved, 'checkpoint') }
+      validated = { value: await validate(cached, 'checkpoint') }
     } catch {
       signal.throwIfAborted()
     }
     if (validated) {
       signal.throwIfAborted()
-      const canonical = serialize?.(validated.value, saved)
-      if (canonical !== undefined && canonical !== saved) await checkpoint!.save(key, canonical)
+      const canonical = serialize?.(validated.value, cached)
+      if (canonical !== undefined && canonical !== cached)
+        await checkpoint?.save(repairKey ?? key, canonical)
       return validated.value
     }
   }
@@ -74,7 +86,7 @@ export async function writeWithResearchFilmCorrection<T>(
       if (feedback) correction.error += `\nHTML review: ${feedback}`
       continue
     }
-    await checkpoint?.save(key, serialize ? serialize(parsed, output!) : output!)
+    await checkpoint?.save(repairKey ?? key, serialize ? serialize(parsed, output!) : output!)
     return parsed
   }
 }

@@ -181,6 +181,63 @@ it('requires executable Session App usage when the screenplay includes the modul
   expect(await readFile(join(root, 'anims/hook.js'), 'utf8')).toBe('window.APP.chart(k.ctx);')
 })
 
+it.each([true, false])(
+  'requires the App in the opening only if the later scene omits it (later call: %s)',
+  async (laterCall) => {
+    const root = await directory()
+    const spec = {
+      ...original,
+      libs: ['libs/app.js'],
+      scenes: [
+        ...original.scenes,
+        {
+          ...original.scenes[0],
+          id: 'result',
+          panels: [{ type: 'animation', script: 'anims/result.js' }]
+        }
+      ]
+    }
+    const call = 'window.APP.chart(k.ctx);'
+    const writer = vi.fn(async (input: { path: string; requiresSessionAppCall?: boolean }) => {
+      if (input.path === 'anims/satellite.js') return 'function satellite(k) {}'
+      if (input.path === 'anims/hook.js')
+        return input.requiresSessionAppCall ? call : 'satellite(k);'
+      return laterCall ? call : 'k.text("Comparison", 30, 30);'
+    })
+    await writeResearchVideoAnimations(spec, root, writer, new AbortController().signal)
+    expect(writer).toHaveBeenCalledTimes(3)
+    expect(writer.mock.calls.at(-1)?.[0]).toMatchObject({ path: 'anims/hook.js' })
+    expect(await readFile(join(root, 'anims/hook.js'), 'utf8')).toBe(
+      laterCall ? 'satellite(k);' : call
+    )
+    if (laterCall) expect(await readFile(join(root, 'anims/result.js'), 'utf8')).toBe(call)
+  }
+)
+
+it('accepts an approved App call through its shared module resolver', async () => {
+  const root = await directory()
+  const writer = vi
+    .fn()
+    .mockResolvedValueOnce(
+      `
+      function subjectModule() {
+        const host = typeof window !== 'undefined' ? window : null;
+        if (!host || !host.APP) return null;
+        return typeof host.APP.drawControlChart === 'function' ? host.APP : null;
+      }
+      function satellite(k) {
+        const app = subjectModule();
+        if (app) app.drawControlChart(k.ctx, k.t, k.W, k.H);
+      }
+    `
+    )
+    .mockResolvedValueOnce('satellite(k);')
+  const spec = { ...original, libs: ['libs/app.js'] }
+  await writeResearchVideoAnimations(spec, root, writer, new AbortController().signal)
+  expect(writer).toHaveBeenCalledTimes(2)
+  expect(await readFile(join(root, 'anims/hook.js'), 'utf8')).toBe('satellite(k);')
+})
+
 it('classifies markup only after a syntax failure and preserves legal JavaScript', async () => {
   const root = await directory()
   const writer = vi
@@ -390,4 +447,85 @@ it('aborts and drains the other animation writer before rejecting and starts no 
   await rejection
   expect(started).toEqual(['anims/fail.js', 'anims/wait.js'])
   await expect(readFile(join(root, 'anims/wait.js'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('corrects an undefined helper and accepts the real shared function and global calls', async () => {
+  const root = await directory()
+  const spec = parseResearchVideoScreenplay(JSON.stringify(original), 1)
+  const writer = vi.fn(async (input, _signal, correction) => {
+    if (input.shared) return 'function satellite(k) { k.ctx.fillRect(0, 0, 1, 1); }'
+    if (!correction) return 'drawSubjectLegend(k);'
+    expect(correction.error).toContain('drawSubjectLegend is not defined')
+    expect(correction.error).toContain('Available shared functions: satellite.')
+    return 'requestAnimationFrame(() => satellite(k)); parseInt("10"); Number(3);'
+  })
+  await writeResearchVideoAnimations(spec, root, writer, new AbortController().signal)
+  expect(writer.mock.calls).toHaveLength(3)
+  expect(await readFile(join(root, 'anims/hook.js'), 'utf8')).toContain('satellite(k)')
+})
+
+it('reuses a completed visual repair when a sibling fails and the same feedback is retried', async () => {
+  const spec = structuredClone(original)
+  spec.scenes[0].panels = ['finished', 'gap'].map((name) => ({
+    type: 'animation',
+    script: `anims/${name}.js`,
+    use: [],
+    size: 'band',
+    box: 'plain'
+  }))
+  const firstRoot = await directory()
+  const secondRoot = await directory()
+  const saved = new Map<string, string>()
+  const completed = Promise.withResolvers<void>()
+  const checkpoint = {
+    read: async (key: string): Promise<string | undefined> => saved.get(key),
+    save: async (key: string, value: string): Promise<void> => {
+      saved.set(key, value)
+      if (value.includes('repaired marker')) completed.resolve()
+    }
+  }
+  const visual = ['9x16', '16x9'].flatMap((aspect) =>
+    ['finished', 'gap'].map((script) => ({
+      scene: 'hook',
+      script: `anims/${script}.js`,
+      message: `${aspect}: text overlaps the chart at 1.25s into the scene`,
+      textLayout: true
+    }))
+  )
+  const signal = new AbortController().signal
+  await expect(
+    writeResearchVideoAnimations(
+      spec,
+      firstRoot,
+      async (input, _signal, correction) => {
+        expect(correction?.purpose).toBe('visual-repair')
+        expect(correction?.error.match(/text overlaps the chart/g)).toHaveLength(1)
+        if (input.path.endsWith('/finished.js'))
+          return 'k.ctx.fillRect(0, 0, 1, 1); // repaired marker'
+        await completed.promise
+        throw new Error('provider timed out')
+      },
+      signal,
+      checkpoint,
+      undefined,
+      visual
+    )
+  ).rejects.toThrow('provider timed out')
+  const writer = vi.fn(async () => 'k.ctx.fillRect(1, 1, 1, 1);')
+  await writeResearchVideoAnimations(
+    spec,
+    secondRoot,
+    writer,
+    signal,
+    checkpoint,
+    undefined,
+    visual
+  )
+  expect(writer).toHaveBeenCalledOnce()
+  expect(writer).toHaveBeenCalledWith(
+    expect.objectContaining({ path: 'anims/gap.js' }),
+    expect.anything(),
+    expect.anything()
+  )
+  expect(await readFile(join(secondRoot, 'anims/finished.js'), 'utf8')).toContain('repaired marker')
 })

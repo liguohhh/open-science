@@ -690,6 +690,76 @@ it.each(['valid', 'modified', 'legacy'] as const)(
   }
 )
 
+it('shows the current animation step after retrying a later failure', async () => {
+  const f = await fixture()
+  f.options.writeScreenplay.mockResolvedValue(
+    JSON.stringify({
+      version: 1,
+      case: 'rainfall',
+      title: 'Rainfall uncertainty',
+      session: 'session.json',
+      scenes: [
+        {
+          id: 'hook',
+          role: 'hook',
+          msg: 1,
+          lines: [{ caption: 'What changed?' }],
+          panels: [
+            { type: 'title', text: 'What changed?' },
+            { type: 'animation', script: 'anims/hook.js', size: 'band', box: 'plain' }
+          ]
+        },
+        {
+          id: 'outro',
+          role: 'outro',
+          msg: 1,
+          lines: [{ caption: 'Made with Open-Science.' }],
+          panels: [{ type: 'end_card' }]
+        }
+      ]
+    })
+  )
+  const animation = Promise.withResolvers<string>()
+  const options = {
+    ...f.options,
+    writeAnimation: vi
+      .fn()
+      .mockReturnValueOnce(animation.promise)
+      .mockRejectedValue(new Error('Animation failed'))
+  }
+  const base = join(
+    f.options.dataRoot(),
+    'research-video-presentations',
+    researchFilmScopeKey(request)
+  )
+  let owner = createResearchVideoPresentationOwner(options)
+  try {
+    await owner.start(request)
+    await vi.waitFor(() => expect(options.writeAnimation).toHaveBeenCalledOnce())
+    owner.cancel(request)
+    animation.resolve('k.rect(0, 0, 10, 10);')
+    await owner.close()
+    const pending = JSON.parse(await readFile(join(base, 'pending.json'), 'utf8'))
+    await writeFile(join(base, 'pending.json'), JSON.stringify({ ...pending, step: 5 }))
+    owner = createResearchVideoPresentationOwner(options)
+    expect(await owner.status(request)).toMatchObject({ canResume: true, filmStep: 5 })
+    await owner.start({ ...request, resume: true })
+    await vi.waitFor(async () =>
+      expect(await owner.status(request)).toMatchObject({
+        canResume: true,
+        filmStep: 3,
+        progress: { phase: 'failed', completed: 0, total: 1 }
+      })
+    )
+    await owner.close()
+    owner = createResearchVideoPresentationOwner(options)
+    expect(await owner.status(request)).toMatchObject({ canResume: true, filmStep: 3 })
+  } finally {
+    animation.resolve('')
+    await owner.close()
+  }
+})
+
 it('resumes an interrupted scene after restart using the validated screenplay and helper', async () => {
   const f = await fixture()
   f.options.writeScreenplay.mockResolvedValue(

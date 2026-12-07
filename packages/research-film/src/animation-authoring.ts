@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Script } from 'node:vm'
-import { parseSync, types as t } from '@babel/core'
+import { parseSync, traverse, types as t, type NodePath } from '@babel/core'
 import type { VideoSpec } from './timeline.js'
 import type { FilmVisualIssue } from './visual-review.js'
 import {
@@ -63,31 +63,163 @@ function memberName(node: t.MemberExpression | t.OptionalMemberExpression): stri
   return t.isIdentifier(node.property) ? node.property.name : undefined
 }
 
-function isAppExport(node: t.Node): boolean {
-  if (!t.isMemberExpression(node) && !t.isOptionalMemberExpression(node)) return false
-  const target = node.object
-  if (!t.isMemberExpression(target) && !t.isOptionalMemberExpression(target)) return false
-  if (
-    t.isIdentifier(target.object) &&
-    ['window', 'globalThis'].includes(target.object.name) &&
-    memberName(target) === 'APP'
-  )
-    return true
-  return isAppExport(target)
+type SessionAppReference = 'browser' | 'app' | 'export'
+type AnimationPath = NodePath<t.Node | null | undefined>
+
+function referencesSessionApp(
+  path: AnimationPath | AnimationPath[],
+  kind: SessionAppReference,
+  seen: ReadonlySet<t.Node> = new Set()
+): boolean {
+  if (Array.isArray(path) || !path.node || seen.has(path.node) || seen.size >= 24) return false
+  const next = new Set(seen).add(path.node)
+  const follow = (child: AnimationPath | AnimationPath[], target = kind): boolean =>
+    referencesSessionApp(child, target, next)
+  if (path.isIdentifier()) {
+    const binding = path.scope.getBinding(path.node.name)
+    if (!binding) return kind === 'browser' && ['window', 'globalThis'].includes(path.node.name)
+    if (!binding.constant || !binding.path.isVariableDeclarator()) return false
+    const init = binding.path.get('init')
+    return binding.path.get('id').isObjectPattern()
+      ? kind === 'export' && follow(init, 'app')
+      : follow(init)
+  }
+  if (path.isMemberExpression() || path.isOptionalMemberExpression()) {
+    if (kind === 'export') return follow(path.get('object'), 'app') || follow(path.get('object'))
+    return (
+      kind === 'app' && memberName(path.node) === 'APP' && follow(path.get('object'), 'browser')
+    )
+  }
+  if (path.isConditionalExpression())
+    return follow(path.get('consequent')) || follow(path.get('alternate'))
+  if (path.isLogicalExpression()) return follow(path.get('left')) || follow(path.get('right'))
+  if (!path.isCallExpression() && !path.isOptionalCallExpression()) return false
+  const callee = path.get('callee')
+  if (Array.isArray(callee) || !callee.isIdentifier()) return false
+  const binding = callee.scope.getBinding(callee.node.name)
+  if (!binding?.constant) return false
+  const helper = binding.path.isVariableDeclarator() ? binding.path.get('init') : binding.path
+  if (!helper.isFunction()) return false
+  const body = helper.get('body')
+  if (Array.isArray(body) || !body.isBlockStatement()) return follow(body)
+  let found = false
+  body.traverse({
+    Function(nested) {
+      nested.skip()
+    },
+    ReturnStatement(returned) {
+      if (!follow(returned.get('argument'))) return
+      found = true
+      returned.stop()
+    }
+  })
+  return found
+}
+
+function hasSessionAppCall(ast: t.File): boolean {
+  let found = false
+  traverse(ast, {
+    enter(path) {
+      if (!path.isCallExpression() && !path.isOptionalCallExpression() && !path.isNewExpression())
+        return
+      if (!referencesSessionApp(path.get('callee'), 'export')) return
+      found = true
+      path.stop()
+    }
+  })
+  return found
+}
+
+const animationBrowserCalls = new Set([
+  'addEventListener',
+  'alert',
+  'atob',
+  'btoa',
+  'cancelAnimationFrame',
+  'cancelIdleCallback',
+  'clearInterval',
+  'clearTimeout',
+  'confirm',
+  'createImageBitmap',
+  'dispatchEvent',
+  'fetch',
+  'getComputedStyle',
+  'matchMedia',
+  'postMessage',
+  'prompt',
+  'queueMicrotask',
+  'removeEventListener',
+  'requestAnimationFrame',
+  'requestIdleCallback',
+  'scrollBy',
+  'scrollTo',
+  'setInterval',
+  'setTimeout',
+  'structuredClone'
+])
+
+function validateHelperCalls(ast: t.File, file: string, helperEnd: number): void {
+  const check = (path: NodePath<t.CallExpression | t.OptionalCallExpression>): void => {
+    const { callee } = path.node
+    if (!t.isIdentifier(callee)) return
+    const { name } = callee
+    if (path.scope.hasBinding(name) || animationBrowserCalls.has(name)) return
+    const helpers = Object.entries(path.scope.getAllBindings())
+      .filter(([, binding]) => {
+        const definition = binding.path
+        return (
+          (definition.node.start ?? helperEnd) < helperEnd &&
+          (definition.isFunctionDeclaration() ||
+            (definition.isVariableDeclarator() && definition.get('init').isFunction()))
+        )
+      })
+      .map(([name]) => name)
+      .sort()
+    throw new ResearchFilmDraftError(
+      `${file}: ${name} is not defined. Available shared functions: ${helpers.join(', ') || 'none'}. Call a supplied helper or define the function locally.`
+    )
+  }
+  traverse(ast, { CallExpression: check, OptionalCallExpression: check })
+}
+
+function animationVisualFeedback(
+  issues: FilmVisualIssue[] | undefined,
+  script: string
+): string | undefined {
+  const findings = issues?.filter((issue) => issue.script === script) ?? []
+  if (!findings.length) return undefined
+  const distinct = new Map<string, string>()
+  for (const issue of [
+    ...findings.filter((issue) => issue.renderFailure),
+    ...findings.filter((issue) => !issue.renderFailure)
+  ]) {
+    const key =
+      issue.scene +
+      ':' +
+      issue.message
+        .replace(/^(?:9x16|16x9): /u, '')
+        .replace(/ at \d+(?:\.\d+)?s into the scene/gu, '')
+    if (!distinct.has(key)) distinct.set(key, `Scene ${issue.scene}: ${issue.message}`)
+    if (distinct.size === 6) break
+  }
+  return [
+    'Fix the listed findings only. Preserve the existing drawing and timing elsewhere. Check both aspect ratios and return concise executable JavaScript only.',
+    ...distinct.values()
+  ].join('\n')
 }
 
 function validateAnimationCalls(
   code: string,
   input: ResearchVideoAnimationInput,
-  scenes: VideoSpec['scenes']
-): void {
+  scenes: VideoSpec['scenes'],
+  helperEnd: number
+): boolean {
   const ast = parseSync(code, { configFile: false, babelrc: false, sourceType: 'script' })
   if (!ast) throw new Error('Animation syntax tree is unavailable.')
-  let appCall = false
+  validateHelperCalls(ast, input.path, helperEnd)
   t.traverseFast(ast, (node) => {
     if (!t.isCallExpression(node) && !t.isOptionalCallExpression(node) && !t.isNewExpression(node))
       return
-    if (isAppExport(node.callee)) appCall = true
     const callee = node.callee
     if (
       (!t.isMemberExpression(callee) && !t.isOptionalMemberExpression(callee)) ||
@@ -136,10 +268,18 @@ function validateAnimationCalls(
       )
     }
   })
+  // Check assignments and local helper returns as well as direct calls. The visual
+  // review verifies that the App runs, since static inspection cannot prove which scene draws it.
+  const appCall =
+    'libs' in input.spec &&
+    Array.isArray(input.spec.libs) &&
+    input.spec.libs.includes('libs/app.js') &&
+    hasSessionAppCall(ast)
   if (input.requiresSessionAppCall && !appCall)
     throw new ResearchFilmAppUsageError(
       `${input.path}: call a documented window.APP export in executable drawing code or in a shared helper used by this scene. Displaying the call as text does not render the approved App.`
     )
+  return appCall
 }
 
 /** Validate before authoring so an invalid plan can use the screenplay's correction allowance. */
@@ -185,13 +325,20 @@ export async function writeResearchVideoAnimations(
   const controller = new AbortController()
   const signal = AbortSignal.any([parentSignal, controller.signal])
   const files: Record<string, string> = {}
+  const sessionAppScript =
+    'libs' in spec && Array.isArray(spec.libs) && spec.libs.includes('libs/app.js')
+      ? scripts[0]
+      : undefined
+  let hasSessionAppCall = false
   await mkdir(join(directory, 'anims'), { recursive: false })
-  const write = async (name: string): Promise<void> => {
+  const write = async (name: string, requiresSessionAppCall = false): Promise<void> => {
     signal.throwIfAborted()
     const isShared = shared.includes(name)
-    const required = panels
-      .filter((panel) => panel.script === name)
-      .flatMap((panel) => (Array.isArray(panel.use) ? (panel.use as string[]) : []))
+    const required = panels.flatMap((panel) => {
+      const helpers = Array.isArray(panel.use) ? (panel.use as string[]) : []
+      if (panel.script === name) return helpers
+      return isShared && helpers.includes(name) ? helpers.filter((helper) => files[helper]) : []
+    })
     const scenes = spec.scenes.filter((scene) =>
       scene.panels.some(
         (panel) =>
@@ -204,18 +351,17 @@ export async function writeResearchVideoAnimations(
       shared: isShared,
       spec,
       sharedFiles: Object.fromEntries(shared.filter((p) => files[p]).map((p) => [p, files[p]])),
-      ...(name === scripts[0] &&
-        'libs' in spec &&
-        Array.isArray(spec.libs) &&
-        spec.libs.includes('libs/app.js') && { requiresSessionAppCall: true })
+      ...(requiresSessionAppCall && { requiresSessionAppCall })
     }
+    let appCall = false
     const validate = (raw: string, attempt: FilmValidationAttempt): string => {
       const code = raw
         .trim()
         .replace(/^```(?:javascript|js|svg|html)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/iu, '$1')
       if (!code) throw new Error('Animation source must not be empty.')
       const helpers = [...new Set(required)].map((p) => files[p]).join('\n;\n')
-      const executable = `(function(k){${helpers}\n;\n${code}\n})`
+      const prefix = `(function(k){${helpers}\n;\n`
+      const executable = prefix + code + '\n})'
       // Compile only. Model-generated code is never executed by the Node runtime.
       try {
         new Script(executable, { filename: name })
@@ -234,7 +380,7 @@ export async function writeResearchVideoAnimations(
         onSyntaxError?.(failure, attempt)
         throw new ResearchFilmAnimationSyntaxError(failure, error)
       }
-      validateAnimationCalls(executable, input, scenes)
+      appCall = validateAnimationCalls(executable, input, scenes, prefix.length)
       return code
     }
     const key = createHash('sha256').update(JSON.stringify(input)).digest('hex')
@@ -242,35 +388,43 @@ export async function writeResearchVideoAnimations(
     const units =
       checkpoint && reviewed !== undefined
         ? {
-            read: async () => reviewed,
+            read: async (lookup: string) => (lookup === key ? reviewed : checkpoint.read(lookup)),
             save: checkpoint.save
           }
         : checkpoint
+    const feedback = animationVisualFeedback(visualIssues, name)
     const code = await writeWithResearchFilmCorrection(
       (correction) => writer(input, signal, correction),
       validate,
       signal,
       units,
       key,
-      visualIssues
-        ?.filter((issue) => issue.script === name)
-        .map((issue) => `Scene ${issue.scene}: ${issue.message}`)
-        .join('\n')
+      feedback,
+      undefined,
+      true
     )
     signal.throwIfAborted()
     // A layout edit can change the cache key of an otherwise identical drawing.
-    if (reviewed !== undefined && code === reviewed) await checkpoint?.save(key, code)
+    if (!feedback && reviewed !== undefined && code === reviewed) await checkpoint?.save(key, code)
     await writeFile(join(directory, name), code, { flag: 'wx', mode: 0o600, signal })
     files[name] = code
+    if (!isShared && appCall) hasSessionAppCall = true
     progress?.(++completed, total)
   }
   // Helpers can depend on earlier helpers; scene writers only receive the frozen helper set.
   for (const name of shared) await write(name)
+  // Any scene can render the approved App. If the other scenes do not call it, use
+  // the opening illustration to introduce it. Playback still verifies actual use.
+  const concurrentScripts = sessionAppScript ? scripts.slice(1) : scripts
   let next = 0
   let failure: unknown
   const lane = async (): Promise<void> => {
     try {
-      for (let name = scripts[next++]; name && !signal.aborted; name = scripts[next++])
+      for (
+        let name = concurrentScripts[next++];
+        name && !signal.aborted;
+        name = concurrentScripts[next++]
+      )
         await write(name)
     } catch (error) {
       failure ??= error
@@ -280,8 +434,9 @@ export async function writeResearchVideoAnimations(
   }
   // Drain started requests before the presentation owner removes the job directory.
   const results = await Promise.allSettled(
-    Array.from({ length: Math.min(2, scripts.length) }, lane)
+    Array.from({ length: Math.min(2, concurrentScripts.length) }, lane)
   )
   if (results.some((result) => result.status === 'rejected')) throw failure
   signal.throwIfAborted()
+  if (sessionAppScript) await write(sessionAppScript, !hasSessionAppCall)
 }

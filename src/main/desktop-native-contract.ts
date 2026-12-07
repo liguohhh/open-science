@@ -9,8 +9,9 @@ import { z } from 'zod'
 
 const text = z.string().max(32_768)
 const path = text.refine(isAbsolute, 'Expected an absolute local path.')
+const fileExtension = text.regex(/^(?:\*|[\p{L}\p{N}][\p{L}\p{N}._+-]*)$/u)
 const filters = z
-  .array(z.object({ name: text, extensions: z.array(text).max(32) }).strict())
+  .array(z.object({ name: text, extensions: z.array(fileExtension).max(32) }).strict())
   .max(32)
 export const desktopOpenOptionsSchema = z
   .object({
@@ -35,7 +36,19 @@ export const desktopSaveOptionsSchema = z
   .object({
     title: text.optional(),
     defaultPath: text.optional(),
-    filters: filters.optional()
+    filters: filters.optional(),
+    properties: z
+      .array(
+        z.enum([
+          'showHiddenFiles',
+          'createDirectory',
+          'treatPackageAsDirectory',
+          'showOverwriteConfirmation',
+          'dontAddToRecent'
+        ])
+      )
+      .max(5)
+      .optional()
   })
   .strict()
 export const desktopMessageOptionsSchema = z

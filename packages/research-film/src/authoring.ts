@@ -626,7 +626,7 @@ export async function authorResearchFilmSource(options: {
       },
       signal,
       checkpoint,
-      'screenplay',
+      options.drawSessionApp ? 'drawn-screenplay' : 'screenplay',
       feedback,
       (validated) => validated.screenplay
     )
