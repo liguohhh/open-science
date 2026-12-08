@@ -638,6 +638,7 @@ it.each(['valid', 'modified', 'legacy'] as const)(
       .mockResolvedValue([])
     f.options.writeScreenplay.mockResolvedValueOnce(script).mockRejectedValueOnce(failure)
     const options = { ...f.options, reviewPlayer }
+    const repair = Promise.withResolvers<string>()
     let owner = createResearchVideoPresentationOwner(options)
     try {
       await owner.start(request)
@@ -665,7 +666,17 @@ it.each(['valid', 'modified', 'legacy'] as const)(
         filmStep: 5,
         providerFailure: failure.failure
       })
+      if (recovery === 'valid') f.options.writeScreenplay.mockReturnValueOnce(repair.promise)
       await owner.start({ ...request, resume: true })
+      if (recovery === 'valid')
+        await vi.waitFor(async () =>
+          expect((await owner.status(request)).progress).toMatchObject({
+            phase: 'repairing',
+            repairRound: 1,
+            maxRepairRounds: 3
+          })
+        )
+      repair.resolve(script)
       await vi.waitFor(async () => expect((await owner.status(request)).result).toBeDefined())
       expect(f.options.generate).toHaveBeenCalledTimes(2)
       expect(reviewPlayer).toHaveBeenCalledTimes(2)
@@ -685,6 +696,7 @@ it.each(['valid', 'modified', 'legacy'] as const)(
         readdir(join(base, result.id, REPAIR_CANDIDATE_DIRECTORY))
       ).rejects.toMatchObject({ code: 'ENOENT' })
     } finally {
+      repair.resolve(script)
       await owner.close()
     }
   }

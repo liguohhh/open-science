@@ -58,9 +58,8 @@ describe('research video source boundaries', () => {
     }
     const result = await buildResearchVideoPlayer(options)
     const html = await readFile(result.playerPath, 'utf8')
-    const player = new JSDOM(html, {
+    const domOptions: ConstructorParameters<typeof JSDOM>[1] = {
       runScripts: 'dangerously',
-      url: 'https://film.invalid/?render',
       beforeParse(window) {
         Object.defineProperty(window.HTMLCanvasElement.prototype, 'getContext', {
           value: () => ({})
@@ -68,13 +67,29 @@ describe('research video source boundaries', () => {
         Object.defineProperty(window.document, 'fonts', { value: { ready: Promise.resolve() } })
         Object.defineProperty(window.HTMLImageElement.prototype, 'complete', { value: true })
       }
-    })
+    }
+    const player = new JSDOM(html, { ...domOptions, url: 'https://film.invalid/?render' })
     try {
       expect(await player.window.__ready).toMatchObject({ duration: result.duration })
       const clock = new player.window.ResearchVideoPlaybackClock({ currentTime: 2 }, 5, () => {})
       expect(clock.time).toBe(2)
     } finally {
       player.window.close()
+    }
+    const preview = new JSDOM(html, { ...domOptions, url: 'https://film.invalid/?ar=16x9&t=0.5' })
+    try {
+      await preview.window.__ready
+      const controls = preview.window.document.querySelector('#controls')!
+      const position = controls.querySelector<HTMLInputElement>('input[type=range]')!
+      const aspect = controls.querySelector<HTMLAnchorElement>('a')!
+      expect(position.valueAsNumber).toBeCloseTo(0.5)
+      expect(controls.querySelector('.mono')?.textContent).toBe('0.50')
+      expect(aspect.getAttribute('href')).toBe('?ar=9x16&t=0.5')
+      position.value = '0.8'
+      position.dispatchEvent(new preview.window.Event('input'))
+      expect(aspect.getAttribute('href')).toBe('?ar=9x16&t=0.8')
+    } finally {
+      preview.window.close()
     }
     const archive = unzipSync(await readFile(result.sourcePath))
     expect(Buffer.from(archive['engine/js/stage.js'])).toEqual(

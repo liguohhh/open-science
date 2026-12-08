@@ -11,6 +11,7 @@ import {
   RESEARCH_FILM_BUSY_MESSAGE,
   RESEARCH_FILM_SCENE_REQUIRED,
   RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE,
+  RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE,
   researchVideoFilename
 } from '../../../shared/research-video-presentation'
 import { dialogBodyClassName, dialogFooterClassName } from './ui/dialog-chrome'
@@ -425,8 +426,9 @@ function ResearchVideoModeButton({
       'Generation preparation timed out. Try again.'
     ),
     'Research film model setup timed out. Try again.': t('Model setup timed out. Try again.'),
-    'Research film generation reached the model output token limit. Increase the model output limit or select another model and try again.':
-      t('The model reached its output limit. Increase the limit or select another model.'),
+    [RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE]: t(
+      'The model reached its output limit. Increase the limit or select another model.'
+    ),
     'Research film generation stopped before completing (cancelled). Try again or select another model.':
       t('The model stopped before completing this step. Try again.'),
     'Restricted inference was cancelled.': t(
@@ -968,7 +970,7 @@ function ResearchVideoModeButton({
                         disabled={pending || Boolean(status.generationBlock)}
                         onClick={() => void generate(false, true)}
                       >
-                        {t('Retry', { context: 'step' })}
+                        {t('Resume generation')}
                       </Button>
                     )}
                     {status.result && !remote && (
@@ -1114,10 +1116,9 @@ function ResearchVideoModeButton({
                   }
                 />
               )}
-              {providerFailure?.modelUnavailable &&
-                renderSettingsButton(
-                  t('Select a model in Settings before generating a research film.')
-                )}
+              {(providerFailure?.modelUnavailable ||
+                diagnostic === RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE) &&
+                renderSettingsButton(t('Open model settings'))}
               {status.sourceChanged && (
                 <p role="status" className="text-sm text-muted-foreground">
                   {t('The conversation has changed. Start generation to use the latest source.')}

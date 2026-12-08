@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+export const MAX_VISUAL_REPAIR_ROUNDS = 3
+
 export const researchVideoProgressSchema = z
   .object({
     phase: z.enum([
@@ -24,6 +26,7 @@ export const researchVideoProgressSchema = z
     completedLines: z.number().int().nonnegative().optional(),
     totalLines: z.number().int().positive().optional(),
     repairRound: z.number().int().positive().optional(),
+    maxRepairRounds: z.number().int().positive().optional(),
     modelWait: z.enum(['response', 'retry']).optional(),
     startedAt: z.number().finite().nonnegative(),
     endedAt: z.number().finite().nonnegative().optional()
@@ -40,6 +43,12 @@ export const researchVideoProgressSchema = z
       value.completedLines === undefined ||
       (value.totalLines !== undefined && value.completedLines <= value.totalLines),
     'Invalid narration line count'
+  )
+  .refine(
+    (value) =>
+      value.maxRepairRounds === undefined ||
+      (value.repairRound !== undefined && value.repairRound <= value.maxRepairRounds),
+    'Invalid visual repair round'
   )
 export type ResearchVideoProgress = z.infer<typeof researchVideoProgressSchema>
 export type ResearchVideoStep = Omit<ResearchVideoProgress, 'startedAt' | 'endedAt'>

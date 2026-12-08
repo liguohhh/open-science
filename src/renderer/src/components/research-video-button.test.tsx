@@ -13,7 +13,8 @@ import type {
 import { ResearchVideoButton } from './research-video-button'
 import {
   RESEARCH_FILM_BUSY_MESSAGE,
-  RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE
+  RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE,
+  RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE
 } from '../../../shared/research-video-presentation'
 const { openPreview, removePreview, openSession } = vi.hoisted(() => ({
   openPreview: vi.fn(),
@@ -231,7 +232,7 @@ it('continues a checkpoint without waiting for the narration model', async () =>
   await act(async () => vi.advanceTimersByTimeAsync(30_000))
   await click('Generate research film')
   api.localModels.getSnapshot.mockClear()
-  await click('Retry')
+  await click('Resume generation')
   expect(api.researchVideo.start).toHaveBeenCalledExactlyOnceWith({ ...request, resume: true })
   expect(api.localModels.getSnapshot).not.toHaveBeenCalled()
 })
@@ -252,7 +253,7 @@ it.each([
   ],
   ['Research film model setup timed out. Try again.', 'Model setup timed out. Try again.'],
   [
-    'Research film generation reached the model output token limit. Increase the model output limit or select another model and try again.',
+    RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE,
     'The model reached its output limit. Increase the limit or select another model.'
   ],
   [
@@ -264,6 +265,30 @@ it.each([
   await click('Generate research film')
   expect(document.querySelector('[role="alert"]')?.textContent).toContain(summary)
   expect(document.querySelector('details pre')?.textContent).toBe(error)
+  expect(document.body.textContent?.includes('Open model settings')).toBe(
+    error === RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE
+  )
+})
+
+it('opens model settings from an output limit failure and preserves the copied diagnostic', async () => {
+  status = {
+    error: RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE,
+    progress: { phase: 'failed', startedAt: Date.now() }
+  }
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal(
+    'navigator',
+    Object.create(window.navigator, { clipboard: { value: { writeText } } })
+  )
+  await click('Generate research film')
+  await click('Copy error')
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE)
+  await click('Open model settings')
+  await act(async () => vi.advanceTimersByTimeAsync(1))
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  expect(useSettingsStore.getState().pendingSettingsIntent?.route.panel).toBe('model')
+  expect(api.researchVideo.start).not.toHaveBeenCalled()
+  useSettingsStore.getState().closeSettings()
 })
 
 it.each([
@@ -279,7 +304,7 @@ it.each([
   }
   await act(async () => root.render(<ResearchVideoButton {...request} mode={mode} />))
   await click('Generate research film')
-  await click('Retry')
+  await click(canResume ? 'Resume generation' : 'Retry')
   expect(api.researchVideo.start).toHaveBeenCalledExactlyOnceWith({
     ...request,
     ...(mode === 'operation-replay' ? { mode } : {}),
@@ -307,9 +332,9 @@ it('distinguishes a status read failure while preserving a generation failure', 
 })
 
 it.each([false, true])(
-  'handles an admission status read failure (retry=%s) without starting a film',
-  async (retry) => {
-    if (retry)
+  'handles an admission status read failure (resume=%s) without starting a film',
+  async (resume) => {
+    if (resume)
       status = {
         canResume: true,
         error: RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE,
@@ -317,9 +342,9 @@ it.each([false, true])(
       }
     await click('Generate research film')
     api.researchVideo.status.mockRejectedValueOnce(new Error('Status unavailable'))
-    await click(retry ? 'Retry' : 'Start generation')
+    await click(resume ? 'Resume generation' : 'Start generation')
     expect(document.querySelector('[role="alert"]')?.textContent).toContain(
-      retry ? 'Model request timed out. Try again.' : 'Could not retrieve generation status.'
+      resume ? 'Model request timed out. Try again.' : 'Could not retrieve generation status.'
     )
     expect(api.researchVideo.start).not.toHaveBeenCalled()
   }
@@ -763,6 +788,21 @@ it.each(['failed', 'cancelled'] as const)(
     expect(document.body.textContent).toContain('Elapsed: 3 s')
   }
 )
+
+it.each([
+  [3, 'Repairing film visuals, round 2 of 3…'],
+  [undefined, 'Repairing film visuals, round 2…']
+] as const)('shows the visual repair round with maximum %s', async (maxRepairRounds, label) => {
+  await act(async () =>
+    root.render(
+      <ResearchVideoProgressLine
+        filmStep={5}
+        progress={{ phase: 'repairing', startedAt: Date.now(), repairRound: 2, maxRepairRounds }}
+      />
+    )
+  )
+  expect(container.querySelector('[role="status"]')?.textContent).toContain(label)
+})
 
 it('blocks known failures before narration download and rechecks when the entry is reopened', async () => {
   snapshot = { ...snapshot, availability: 'notInstalled' }

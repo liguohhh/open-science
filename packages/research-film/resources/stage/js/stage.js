@@ -12,6 +12,11 @@
   const W = TALL ? 1080 : 1920,
     H = TALL ? 1920 : 1080
   const RENDER = qs.has('render')
+  const requestedTime = Number(qs.get('t'))
+  const initialTime = Number.isFinite(requestedTime)
+    ? Math.min(TL.duration, Math.max(0, requestedTime))
+    : 0
+  const aspectHref = (time) => `?ar=${TALL ? '16x9' : '9x16'}${time > 0 ? `&t=${time}` : ''}`
 
   document.body.classList.add(RENDER ? 'render' : 'preview')
   const stage = h('div', { class: `stage ar-${AR}`, style: { width: `${W}px`, height: `${H}px` } })
@@ -153,7 +158,7 @@
       )
     )
   let BRAND = null
-  let current = 0
+  let current = initialTime
   function seek(t) {
     const i = sceneAt(t),
       sc = TL.scenes[i],
@@ -378,6 +383,7 @@
     )
     window.Panels.afterFonts()
     measure()
+    const position = current
     // where the brand hand-off starts and lands: measured once on a settled frame of the opening (deterministic)
     const hook = scenesOv[0],
       os = hook && hook.root.querySelector('.cobrand .cb-os')
@@ -397,7 +403,7 @@
         to
       }
     }
-    seek(+qs.get('t') || 0)
+    seek(position)
     return { duration: TL.duration, fps: TL.fps, frames: TL.frames, W, H }
   })()
   window.__seek = (t) => seek(t)
@@ -414,15 +420,22 @@
   addEventListener('resize', fit)
   fit()
   const audio = new Audio(window.VIDEO_ASSETS?.['mix.wav'] ?? 'mix.wav')
-  const bar = h('input', { type: 'range', min: 0, max: TL.duration, step: 1 / TL.fps, value: 0 })
+  audio.currentTime = initialTime
+  const bar = h('input', {
+    type: 'range',
+    min: 0,
+    max: TL.duration,
+    step: 1 / TL.fps,
+    value: initialTime
+  })
   const play = h('button', {}, 'Play')
-  const time = h('span', { class: 'mono' }, '0.00')
+  const time = h('span', { class: 'mono' }, initialTime.toFixed(2))
   const nav = TL.scenes.map((s) => {
     const b = h('button', { class: 'sc' }, s.id)
     b.onclick = () => go(s.start + 0.01)
     return b
   })
-  const other = h('a', { href: `?ar=${TALL ? '16x9' : '9x16'}` }, TALL ? '→ 16:9' : '→ 9:16')
+  const other = h('a', { href: aspectHref(initialTime) }, TALL ? '→ 16:9' : '→ 9:16')
   const mute = h('button', { 'aria-pressed': 'false' }, 'Mute')
   mute.onclick = () => {
     audio.muted = !audio.muted
@@ -469,6 +482,7 @@
     seek(t)
     bar.value = t
     time.textContent = t.toFixed(2)
+    other.href = aspectHref(t)
   })
   const draw = () => clock.tick()
   const stop = () => {
@@ -478,6 +492,7 @@
     play.textContent = 'Play'
   }
   const go = (x) => clock.seek(x)
+  other.onclick = stop
   bar.oninput = () => go(+bar.value)
   const loop = () => {
     draw()

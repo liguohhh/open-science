@@ -37,7 +37,12 @@ export function ResearchVideoProgressLine({
     encoding: t('Finishing video encoding…'),
     verifying: filmStep ? t('Checking film visuals…') : t('Verifying video…'),
     repairing: progress.repairRound
-      ? t('Repairing film visuals, round {{round}}…', { round: progress.repairRound })
+      ? progress.maxRepairRounds
+        ? t('Repairing film visuals, round {{round}} of {{total}}…', {
+            round: progress.repairRound,
+            total: progress.maxRepairRounds
+          })
+        : t('Repairing film visuals, round {{round}}…', { round: progress.repairRound })
       : t('Repairing film visuals…'),
     completed: t('Research film ready'),
     cancelled: t('Research video cancelled'),

@@ -11,6 +11,8 @@ export const RESEARCH_FILM_BUSY_MESSAGE = 'Another film is being generated. Wait
 export const RESEARCH_FILM_SCENE_REQUIRED = 'This branch needs a film-ready 3D scene.'
 export const RESEARCH_FILM_MODEL_TIMEOUT_MINUTES = 10
 export const RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE = `Research film model request timed out after ${RESEARCH_FILM_MODEL_TIMEOUT_MINUTES} minutes. Try again.`
+export const RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE =
+  'Research film generation reached the model output token limit. Increase the model output limit or select another model and try again.'
 
 export const researchFilmModeSchema = z.enum([
   'research-explanation',

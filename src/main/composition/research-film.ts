@@ -63,6 +63,7 @@ import {
 import {
   RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE,
   RESEARCH_FILM_MODEL_TIMEOUT_MINUTES,
+  RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE,
   type ResearchFilmProviderFailure
 } from '../../shared/research-video-presentation'
 import { desktopFileInteraction } from '../desktop-interaction'
@@ -437,9 +438,7 @@ export async function composeResearchFilm({
         signal.throwIfAborted()
         if (fields.phase === 'script-review' && response.stopReason === 'refusal') return ''
         if (response.stopReason === 'max_tokens')
-          throw new ResearchFilmOutputLimitError(
-            'Research film generation reached the model output token limit. Increase the model output limit or select another model and try again.'
-          )
+          throw new ResearchFilmOutputLimitError(RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE)
         if (response.stopReason === 'max_turn_requests')
           throw new ResearchFilmIncompleteError(
             'Research film generation stopped before completing (max_turn_requests). Try again or select another model.'

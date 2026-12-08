@@ -17,6 +17,7 @@ import {
 } from './animation-authoring.js'
 import { isPortableResearchVideoPath, type ResearchVideoSessionSource } from './source.js'
 import type { FilmVisualIssue } from './visual-review.js'
+import { MAX_VISUAL_REPAIR_ROUNDS } from './progress.js'
 import type { VideoSpec } from './timeline.js'
 import { researchFilmResources } from './resources.js'
 import {
@@ -731,7 +732,6 @@ export async function generateResearchFilm(
 > {
   const review = options.source.provenance.mode !== 'operation-replay' && options.reviewPlayer
   const resumed = review ? options.repairCheckpoint?.resume : undefined
-  options.onProgress?.({ phase: resumed ? 'repairing' : 'writing' })
   // A checked draft may need a second build. Keep authoring units available between passes,
   // including for callers without persistent recovery storage.
   const memory = new Map<string, string>()
@@ -788,7 +788,18 @@ export async function generateResearchFilm(
     return draft.result
   }
   let visualRepairs = resumed?.visualRepairs ?? 0
-  let repairRound = resumed ? visualRepairs + 1 : 0
+  let repairRound = visualRepairs
+  let boundedRepair = Boolean(resumed)
+  const reportRepair = (completed?: number, total?: number): void => {
+    options.onProgress?.({
+      phase: 'repairing',
+      repairRound: boundedRepair ? visualRepairs : repairRound,
+      ...(boundedRepair && { maxRepairRounds: MAX_VISUAL_REPAIR_ROUNDS }),
+      ...(total !== undefined && total > 0 && { completed, total })
+    })
+  }
+  if (resumed) reportRepair()
+  else options.onProgress?.({ phase: 'writing' })
   try {
     if (resumed)
       await rememberScripts(
@@ -807,14 +818,7 @@ export async function generateResearchFilm(
             ? 'switch'
             : 'continue'
           : undefined,
-        onAnimations: repairRound
-          ? (completed, total) =>
-              options.onProgress?.({
-                phase: 'repairing',
-                repairRound,
-                ...(total > 0 ? { completed, total } : {})
-              })
-          : options.onAnimations
+        onAnimations: repairRound ? reportRepair : options.onAnimations
       }).catch((error: unknown) => {
         if (!(error instanceof ResearchFilmAppUsageError) || drawSessionApp) throw error
         return undefined
@@ -826,7 +830,9 @@ export async function generateResearchFilm(
         reviewedScreenplay = undefined
         reviewedScripts.clear()
         await rm(join(options.directory, 'anims'), { recursive: true, force: true })
-        options.onProgress?.({ phase: 'repairing', repairRound: ++repairRound })
+        boundedRepair = false
+        repairRound++
+        reportRepair()
         pass = -1
         continue
       }
@@ -881,7 +887,7 @@ export async function generateResearchFilm(
         (!best ||
           renderFailures < best.renderFailures ||
           (renderFailures === best.renderFailures && textDefects < best.textDefects))
-      if (ranked && visualRepairs >= 3) {
+      if (ranked && visualRepairs >= MAX_VISUAL_REPAIR_ROUNDS) {
         if (renderFailures && (!best || best.renderFailures))
           throw new ResearchFilmDraftError(
             'The film still has drawing failures. ' +
@@ -905,7 +911,9 @@ export async function generateResearchFilm(
               .map((issue) => `${issue.scene}: ${issue.message}`)
               .join(' ')
         )
-      options.onProgress?.({ phase: 'repairing', repairRound: ++repairRound })
+      boundedRepair = ranked
+      repairRound++
+      reportRepair()
       if (better && renderFailures === 0 && textDefects > 0 && screenplay)
         await options.repairCheckpoint?.save(options.directory, {
           visualIssues,

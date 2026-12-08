@@ -11,6 +11,7 @@ import { buildVideoTimeline, type VideoPanel } from './timeline.js'
 import { parseResearchVideoScreenplay } from './screenplay.js'
 import { FILM_CLOSING_LINE } from './script-review.js'
 import { ResearchFilmOutputLimitError } from './authoring-correction.js'
+import type { ResearchVideoStep } from './progress.js'
 
 const source = {
   sessionTitle: 'Evidence',
@@ -114,11 +115,13 @@ it.each([
   'publishes the earliest best playable draft for %j',
   async ({ text, failures, invalidRevision }) => {
     const directory = await mkdtemp(join(tmpdir(), 'film-best-layout-'))
+    const progress: ResearchVideoStep[] = []
     let pass = 0
     try {
       const result = await generateResearchFilm({
         source,
         directory,
+        onProgress: (step) => progress.push(step),
         author: {
           writeScreenplay: async () => JSON.stringify(spec),
           writeAnimation: async () =>
@@ -154,6 +157,10 @@ it.each([
         engineDirectory: 'engine'
       })
       expect(pass).toBe(invalidRevision ? 3 : 4)
+      const repairs = progress.filter((step) => step.phase === 'repairing')
+      expect([...new Set(repairs.map((step) => step.repairRound))]).toEqual([1, 2, 3])
+      expect(repairs.every((step) => step.maxRepairRounds === 3)).toBe(true)
+      expect(repairs.some((step) => step.total !== undefined)).toBe(true)
       expect(result.duration).toBe(2)
       expect(await readFile(result.playerPath, 'utf8')).toBe('player 2')
       expect(await readFile(result.sourcePath, 'utf8')).toBe('sources 2')
@@ -200,6 +207,7 @@ it('keeps an approved direct Canvas App when the screenplay omitted its library'
 
 it('replaces a failed session app with a drawing and rechecks later repairs', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'film-app-fallback-'))
+  const onProgress = vi.fn<(step: ResearchVideoStep) => void>()
   try {
     const writeScreenplay = vi
       .fn()
@@ -226,6 +234,7 @@ it('replaces a failed session app with a drawing and rechecks later repairs', as
       directory,
       author: { writeScreenplay, writeAnimation },
       reviewPlayer,
+      onProgress,
       generate: async () => ({
         playerPath: 'player.html',
         sourcePath: 'sources.zip',
@@ -238,6 +247,11 @@ it('replaces a failed session app with a drawing and rechecks later repairs', as
       engineDirectory: 'engine'
     })
     expect(result.usedSessionApp).toBe(false)
+    const repairs = onProgress.mock.calls
+      .map(([step]) => step)
+      .filter((step) => step.phase === 'repairing')
+    expect(repairs).toContainEqual({ phase: 'repairing', repairRound: 1 })
+    expect(repairs.every((step) => step.maxRepairRounds === undefined)).toBe(true)
     expect(writeScreenplay).toHaveBeenCalledTimes(2)
     expect(writeScreenplay.mock.calls[1][2].error).toContain('Omit libs')
     expect(writeAnimation).toHaveBeenCalledTimes(3)

@@ -15,6 +15,7 @@ import {
 } from '@aipoch/research-film'
 import {
   filmVisualIssueSchema,
+  MAX_VISUAL_REPAIR_ROUNDS,
   RESEARCH_VIDEO_SOURCE_FILE_LIMIT_BYTES
 } from '@aipoch/research-film/contracts'
 import {
@@ -154,7 +155,7 @@ const repairManifestSchema = z.strictObject({
     .refine((issues) =>
       issues.every((issue) => issue.textLayout === true && !issue.renderFailure && !issue.app)
     ),
-  visualRepairs: z.number().int().min(1).max(3),
+  visualRepairs: z.number().int().min(1).max(MAX_VISUAL_REPAIR_ROUNDS),
   result: researchFilmReceiptSchema.omit({ id: true, sessionAppMode: true }).extend({
     preparationMs: z.number().finite().nonnegative(),
     usedSessionApp: z.boolean().optional()
