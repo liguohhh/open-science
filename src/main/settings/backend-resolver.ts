@@ -86,6 +86,7 @@ export type AgentBackendResolutionContext = {
   isolateConfiguration?: boolean
   // A disposable single-target runtime can set a process-wide output budget safely.
   useResolvedModelOutputLimit?: boolean
+  maxOutputTokens?: number
 }
 
 const userSkillDirectorySystemPromptAppend = (storageRoot: string): string =>
@@ -685,10 +686,15 @@ export class AgentBackendResolver {
         context.skillWhitelist,
         context.isolateConfiguration
       )
-      const outputLimit =
+      const scopedOutput =
         context.useResolvedModelOutputLimit && usesAppProviderTransport(target.provider.type)
-          ? resolveProviderOutputLimit({ ...target.provider, model: target.effectiveModel })
-          : undefined
+      const providerLimit = scopedOutput
+        ? resolveProviderOutputLimit({ ...target.provider, model: target.effectiveModel })
+        : undefined
+      const outputLimit =
+        scopedOutput && context.maxOutputTokens !== undefined
+          ? Math.min(context.maxOutputTokens, providerLimit ?? context.maxOutputTokens)
+          : providerLimit
       const transport = await this.transports.acquire({ activeTarget: target, plan })
       return {
         framework,
@@ -700,6 +706,11 @@ export class AgentBackendResolver {
         env: {
           ...envOverrides,
           ...(transport.environment ?? {}),
+          // The SDK can start requests before the ACP session effort arrives.
+          ...(context.maxOutputTokens !== undefined &&
+            sessionEffort && {
+              CLAUDE_CODE_EFFORT_LEVEL: sessionEffort
+            }),
           ...(outputLimit === undefined
             ? {}
             : { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(outputLimit) })

@@ -8,6 +8,7 @@ import type { ProviderPromptFailure } from '../../shared/provider-prompt-failure
 
 export type RestrictedInferenceErrorCode =
   | 'cancelled'
+  | 'first-text-timeout'
   | 'output-limit'
   | 'provider-failed'
   | 'shutting-down'
@@ -57,6 +58,8 @@ export type RestrictedInferenceRunInput = Readonly<{
     cleanupStartedMs: number
     finishedMs: number
   }) => void
+  firstTextTimeoutMs?: number
+  maxOutputTokens?: number
   outputLimitBytes?: number
 }>
 

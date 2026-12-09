@@ -92,6 +92,13 @@ const isTransientFilmNetworkError = (error: unknown): boolean => {
   )
 }
 
+// Per-request ceilings for tool-less Claude Code authoring. The provider's own limit can be lower.
+const filmAuthoringBudgets = {
+  screenplay: { reasoningEffort: 'medium', maxOutputTokens: 16_384, firstTextTimeoutMs: 240_000 },
+  animation: { reasoningEffort: 'low', maxOutputTokens: 8_192, firstTextTimeoutMs: 180_000 },
+  'script-review': { reasoningEffort: 'low', maxOutputTokens: 4_096, firstTextTimeoutMs: 120_000 }
+} as const
+
 /** Button-owned generation: no conversation tools, Artifact publication or Notebook transport. */
 export async function composeResearchFilm({
   configRoot,
@@ -283,7 +290,12 @@ export async function composeResearchFilm({
           : correction
             ? 'correction'
             : 'initial'
+      const authoringBudget =
+        target.frameworkId === 'claude-code' && phase !== 'replay' && phase !== 'scene-video'
+          ? filmAuthoringBudgets[phase]
+          : undefined
       const fields = {
+        ...authoringBudget,
         ...currentFilmAttempt(),
         requestId,
         retryCount: attempt,
@@ -311,7 +323,17 @@ export async function composeResearchFilm({
         const response = await Promise.resolve()
           .then(() =>
             researchVideoInference.run({
-              target,
+              target: authoringBudget
+                ? {
+                    ...target,
+                    reasoningEffort: authoringBudget.reasoningEffort,
+                    resolvedReasoningEffort: undefined
+                  }
+                : target,
+              ...(authoringBudget && {
+                maxOutputTokens: authoringBudget.maxOutputTokens,
+                firstTextTimeoutMs: authoringBudget.firstTextTimeoutMs
+              }),
               prompt: prepareResearchFilmPrompt(payload, systemPrompt, budget, count),
               systemPrompt,
               agentName:
@@ -393,6 +415,11 @@ export async function composeResearchFilm({
                 signal
               )
             signal.throwIfAborted()
+            if (error instanceof RestrictedInferenceError && error.code === 'first-text-timeout')
+              throw new ResearchFilmIncompleteError(
+                'The model returned no research film content. Try again or select another model.',
+                { cause: error }
+              )
             if (timedOut)
               throw new ResearchFilmDraftError(RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE, {
                 cause: error

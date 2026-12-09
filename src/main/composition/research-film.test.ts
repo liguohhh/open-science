@@ -271,7 +271,7 @@ it.each(outcomes)(
           })
         ),
         captureActiveExplicitAgentBackendTarget: vi.fn(async () => ({
-          frameworkId: 'pi',
+          frameworkId: outcome === 'recovered' ? 'claude-code' : 'pi',
           providerId: 'test',
           model:
             outcome === 'refusal' ? { kind: 'provider-default' } : { kind: 'required', id: 'test' },
@@ -560,7 +560,10 @@ it.each(outcomes)(
         expect(input.settingsService.getSettingsView).toHaveBeenCalledTimes(
           outcome === 'recovered' ? 3 : 2
         )
-        expect(new Set(mocks.run.mock.calls.map(([request]) => request.target)).size).toBe(1)
+        expect(
+          new Set(mocks.run.mock.calls.map(([request]) => JSON.stringify(request.target.model)))
+            .size
+        ).toBe(1)
         if (calls > 1) {
           const correction = JSON.parse(mocks.run.mock.calls[1][0].prompt).correction
           expect(correction).toMatchObject({
@@ -573,6 +576,19 @@ it.each(outcomes)(
             expect(call.outputLimitBytes).toBeUndefined()
             expect(call.systemPrompt).not.toMatch(/at most \d+ (?:visible|output) tokens/)
           }
+          expect(
+            mocks.run.mock.calls.map(([call]) => [
+              call.target.reasoningEffort,
+              call.maxOutputTokens,
+              call.firstTextTimeoutMs
+            ])
+          ).toEqual([
+            ['medium', 16384, 240000],
+            ['medium', 16384, 240000],
+            ['low', 4096, 120000],
+            ['low', 8192, 180000],
+            ['low', 8192, 180000]
+          ])
           const animationCorrection = JSON.parse(mocks.run.mock.calls[4][0].prompt)
           expect(animationCorrection).toMatchObject({
             path: 'anims/hook.js',

@@ -42,6 +42,7 @@ type RestrictedInferenceRunnerOptions = Readonly<{
       systemPromptAppends: string[]
       includeSkillAndConnectorContext: false
       useResolvedModelOutputLimit?: true
+      maxOutputTokens?: number
       forceCodexNativeResponsesCompatibility?: true
     }
   ) => Promise<ResolvedAgentBackend>
@@ -166,6 +167,7 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
     const elapsed = (): number => Math.round(performance.now() - started)
     let promptSentMs: number | undefined
     let firstUpdateMs: number | undefined
+    let firstTextTimer: ReturnType<typeof setTimeout> | undefined
     let firstTextMs: number | undefined
     let lastTextMs: number | undefined
     let toolLessBridgeScopeRegistered = false
@@ -222,6 +224,10 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
         return
       }
       if (event.kind === 'message' && event.role === 'assistant' && event.text) {
+        if (firstTextTimer && event.text.trim()) {
+          clearTimeout(firstTextTimer)
+          firstTextTimer = undefined
+        }
         if (input.onTimings && promptSentMs !== undefined) {
           lastTextMs = elapsed()
           firstTextMs ??= lastTextMs
@@ -259,7 +265,10 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
         systemPromptAppends: [],
         includeSkillAndConnectorContext: false,
         ...(input.target.frameworkId === 'claude-code'
-          ? { useResolvedModelOutputLimit: true }
+          ? {
+              useResolvedModelOutputLimit: true,
+              ...(input.maxOutputTokens && { maxOutputTokens: input.maxOutputTokens })
+            }
           : {}),
         ...(nativeCodexSubscriptionAllowed || this.options.preserveModelRoute
           ? {}
@@ -361,12 +370,29 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
       }
       ensureActive()
       promptSentMs = elapsed()
-      const response = await runtime.sendPrompt({
+      const firstTextDeadline = input.firstTextTimeoutMs
+        ? new Promise<never>((_, reject) => {
+            firstTextTimer = setTimeout(() => {
+              reject(
+                new RestrictedInferenceError(
+                  'first-text-timeout',
+                  'The model produced no film content before the first-text deadline.'
+                )
+              )
+              cancelPrompt()
+            }, input.firstTextTimeoutMs)
+          })
+        : undefined
+      const prompt = runtime.sendPrompt({
         sessionId,
         text: input.prompt,
         ...(input.images?.length ? { historyImages: [...input.images] } : {}),
         suppressUserMessage: true
       })
+
+      const response = await (firstTextDeadline
+        ? Promise.race([prompt, firstTextDeadline])
+        : prompt)
 
       if (toolViolation) {
         throw new RestrictedInferenceError(
@@ -431,6 +457,7 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
       }
       throw error
     } finally {
+      clearTimeout(firstTextTimer)
       input.signal?.removeEventListener('abort', forwardAbort)
       active.controller.signal.removeEventListener('abort', onAbort)
       if (sessionId && toolLessBridgeScopeRegistered) {

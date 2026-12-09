@@ -563,6 +563,27 @@ describe('RestrictedInferenceRunner', () => {
     }
   )
 
+  it.each([false, true])(
+    'only applies the first-text deadline while waiting for visible content (%s)',
+    async (visible) => {
+      const { runner, runtimes, resolveTarget } = await makeRunner(backend(claudeCodeFramework), {
+        events: [event({ role: 'assistant', text: visible ? 'OK' : ' ' })],
+        onPrompt: () => new Promise((resolve) => setTimeout(resolve, 50))
+      })
+      const pending = runner.run(runInput({ firstTextTimeoutMs: 10, maxOutputTokens: 8192 }))
+      if (visible) await expect(pending).resolves.toMatchObject({ text: 'OK' })
+      else {
+        await expect(pending).rejects.toMatchObject({ code: 'first-text-timeout' })
+        expect(runtimes[0].cancelPrompt).toHaveBeenCalledOnce()
+      }
+      expect(resolveTarget).toHaveBeenCalledWith(
+        target(),
+        expect.objectContaining({ maxOutputTokens: 8192 })
+      )
+      expect(runtimes[0].shutdownForQuit).toHaveBeenCalledOnce()
+    }
+  )
+
   it('keeps OpenCode structured inference out of the forced-summary step', async () => {
     const { runner } = await makeRunner(backend(opencodeFramework), {
       events: [event({ role: 'assistant', text: '{"title":"Research"}' })],
