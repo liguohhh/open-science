@@ -19,6 +19,8 @@ import {
   ResearchVideoEncoderCleanupError
 } from '@aipoch/research-film/export'
 import { waitForFilmStep } from './wait'
+import { createFilmReviewTiming, type FilmReviewStep } from './review-timing'
+import type { FilmHtmlCheckRequest } from '../desktop-native-contract'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 
 const log = createLogger('research-video')
@@ -104,6 +106,8 @@ export const readResearchVideoExportProgress = (request: {
   htmlPath: string
 }): ResearchVideoProgress | null => activeProgress.get(request.htmlPath) ?? null
 
+const withoutReviewTiming: FilmReviewStep = (_phase, work) => work()
+
 type FilmStage = { duration: number; W: number; H: number }
 type FilmViewport = { width: number; height: number }
 type FilmPlayerInspector<T> = (
@@ -139,11 +143,21 @@ async function withFilmPlayer<T>(
   inspectPlayer: FilmPlayerInspector<T>,
   resolution?: ResearchVideoResolution,
   aspect: '16x9' | '9x16' = '16x9',
-  sceneVideo = false
+  sceneVideo = false,
+  timing?: ReturnType<typeof createFilmReviewTiming>
 ): Promise<T> {
-  await acquireRenderSlot(signal)
+  const step = timing?.step ?? withoutReviewTiming
+  await step('render-queue', () => acquireRenderSlot(signal))
   try {
-    return await openFilmPlayer(htmlPath, signal, inspectPlayer, resolution, aspect, sceneVideo)
+    return await openFilmPlayer(
+      htmlPath,
+      signal,
+      inspectPlayer,
+      resolution,
+      aspect,
+      sceneVideo,
+      timing
+    )
   } finally {
     const next = renderWaiters.values().next().value
     if (next) next()
@@ -157,12 +171,16 @@ async function openFilmPlayer<T>(
   inspectPlayer: FilmPlayerInspector<T>,
   resolution?: ResearchVideoResolution,
   aspect: '16x9' | '9x16' = '16x9',
-  sceneVideo = false
+  sceneVideo = false,
+  timing?: ReturnType<typeof createFilmReviewTiming>
 ): Promise<T> {
   signal.throwIfAborted()
   const setupSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)])
-  const html = await waitForFilmStep(setupSignal, () =>
-    readFile(htmlPath, { encoding: 'utf8', signal: setupSignal })
+  const step = timing?.step ?? withoutReviewTiming
+  const html = await step('read-html', () =>
+    waitForFilmStep(setupSignal, () =>
+      readFile(htmlPath, { encoding: 'utf8', signal: setupSignal })
+    )
   )
   assertResearchVideoPlayerSize(Buffer.byteLength(html))
   if (!html.includes('<meta name="open-science-research-video" content="1">'))
@@ -175,12 +193,14 @@ async function openFilmPlayer<T>(
         inspectPlayer,
         resolution,
         aspect,
-        sceneVideo
+        sceneVideo,
+        timing
       )
     } catch (error) {
       if (!(error instanceof FilmPlayerLoadError)) throw error
       setupSignal.throwIfAborted()
       if (attempt > 0) throw error.cause
+      timing?.recordRetry()
       log.info('film review load retry', { code: error.code, aspect, retryCount: 1 })
     }
   }
@@ -192,10 +212,15 @@ async function inspectFilmPlayer<T>(
   inspectPlayer: FilmPlayerInspector<T>,
   resolution: ResearchVideoResolution | undefined,
   aspect: '16x9' | '9x16',
-  sceneVideo: boolean
+  sceneVideo: boolean,
+  timing: ReturnType<typeof createFilmReviewTiming> | undefined
 ): Promise<T> {
-  const isolated = (renderSession ??= createRenderSession())
-  if (needsReset) await resetRenderSession(isolated, setupSignal)
+  const step = timing?.step ?? withoutReviewTiming
+  const isolated = await step('prepare-session', async () => {
+    const isolated = (renderSession ??= createRenderSession())
+    if (needsReset) await resetRenderSession(isolated, setupSignal)
+    return isolated
+  })
   setupSignal.throwIfAborted()
   const width = aspect === '9x16' ? 1080 : 1920
   const height = aspect === '9x16' ? 1920 : 1080
@@ -245,16 +270,20 @@ async function inspectFilmPlayer<T>(
     window.webContents.setZoomFactor(zoom)
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     window.webContents.on('will-navigate', (event) => event.preventDefault())
+    if (timing)
+      window.webContents.on('render-process-gone', (_event, details) =>
+        timing.rendererGone(details)
+      )
     const renderCall = <T>(call: () => Promise<T>): Promise<T> => waitForFilmStep(setupSignal, call)
     try {
-      await renderCall(() => window.loadURL(playerUrl))
+      await step('load-url', () => renderCall(() => window.loadURL(playerUrl)))
     } catch (error) {
       setupSignal.throwIfAborted()
       throw classifyPlayerLoadError(error) ?? error
     }
     setupSignal.throwIfAborted()
-    const metadata = (await renderCall(() =>
-      window.webContents.executeJavaScript('window.__ready')
+    const metadata = (await step('player-ready', () =>
+      renderCall(() => window.webContents.executeJavaScript('window.__ready'))
     )) as FilmStage | null | undefined
     if (metadata == null)
       throw new Error(
@@ -279,38 +308,44 @@ async function inspectFilmPlayer<T>(
   }
 }
 export async function checkResearchVideoHtml(
-  request: { htmlPath: string; includeFrames: boolean; sceneVideo?: true },
+  request: FilmHtmlCheckRequest,
   parentSignal: AbortSignal
 ): Promise<FilmVisualResult> {
-  const check = (aspect: '16x9' | '9x16'): Promise<FilmVisualResult> => {
-    return withFilmPlayer(
+  const requestId = randomUUID()
+  const check = async (aspect: '16x9' | '9x16'): Promise<FilmVisualResult> => {
+    const timing = createFilmReviewTiming(requestId, aspect, request.attemptContext)
+    const checking = withFilmPlayer(
       request.htmlPath,
       parentSignal,
       async (window, stage) => {
         const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(120_000)])
         const inspect = <T>(work: () => Promise<T>): Promise<T> => waitForFilmStep(signal, work)
-        const result = filmVisualCheckSchema.parse(
-          await inspect(() => window.webContents.executeJavaScript('window.__checkFilm()'))
+        const result = await timing.step('visual-check', async () =>
+          filmVisualCheckSchema.parse(
+            await inspect(() => window.webContents.executeJavaScript('window.__checkFilm()'))
+          )
         )
         const frames: FilmVisualResult['frames'] = []
         if (aspect === '16x9' && request.includeFrames && !result.issues.length) {
-          for (const { scene, time } of result.frames) {
-            if (time > stage.duration) throw new Error('Invalid film review time')
-            await inspect(() =>
-              window.webContents.executeJavaScript(
-                `Promise.resolve(window.__seek(${time})).then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))`
+          await timing.step('capture-frames', async () => {
+            for (const { scene, time } of result.frames) {
+              if (time > stage.duration) throw new Error('Invalid film review time')
+              await inspect(() =>
+                window.webContents.executeJavaScript(
+                  `Promise.resolve(window.__seek(${time})).then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))`
+                )
               )
-            )
-            const image = await inspect(() =>
-              window.webContents.capturePage({ x: 0, y: 0, width: stage.W, height: stage.H })
-            )
-            if (image.isEmpty()) throw new Error('The HTML review frame was empty.')
-            const jpeg = image
-              .resize({ width: 960, height: 540, quality: 'best' })
-              .toJPEG(78)
-              .toString('base64')
-            frames.push({ scene, time, jpeg })
-          }
+              const image = await inspect(() =>
+                window.webContents.capturePage({ x: 0, y: 0, width: stage.W, height: stage.H })
+              )
+              if (image.isEmpty()) throw new Error('The HTML review frame was empty.')
+              const jpeg = image
+                .resize({ width: 960, height: 540, quality: 'best' })
+                .toJPEG(78)
+                .toString('base64')
+              frames.push({ scene, time, jpeg })
+            }
+          })
         }
         return {
           issues: result.issues.map((issue) => ({
@@ -322,8 +357,23 @@ export async function checkResearchVideoHtml(
       },
       undefined,
       aspect,
-      request.sceneVideo
+      request.sceneVideo,
+      timing
     )
+    try {
+      const result = await checking
+      timing.report('completed')
+      return result
+    } catch (error) {
+      timing.report(
+        parentSignal.aborted && error === parentSignal.reason
+          ? 'cancelled'
+          : error instanceof Error && error.name === 'TimeoutError'
+            ? 'timeout'
+            : 'failed'
+      )
+      throw error
+    }
   }
   if (request.sceneVideo) return check('16x9')
   const portrait = await check('9x16')

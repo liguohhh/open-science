@@ -220,7 +220,15 @@ export const desktopNativeOperationSchema = z.discriminatedUnion('operation', [
       operation: z.literal('research-video-check'),
       htmlPath: path,
       includeFrames: z.boolean(),
-      sceneVideo: z.literal(true).optional()
+      sceneVideo: z.literal(true).optional(),
+      attemptContext: z
+        .object({
+          operationId: z.uuid(),
+          invocationId: z.uuid(),
+          attempt: z.number().int().positive()
+        })
+        .strict()
+        .optional()
     })
     .strict(),
   z.object({ operation: z.literal('open-dialog'), options: desktopOpenOptionsSchema }).strict(),
@@ -260,6 +268,10 @@ export const desktopNativeCancelSchema = z
   })
   .strict()
 export type DesktopNativeOperation = z.infer<typeof desktopNativeOperationSchema>
+export type FilmHtmlCheckRequest = Omit<
+  Extract<DesktopNativeOperation, { operation: 'research-video-check' }>,
+  'operation'
+>
 export type DesktopNativeRequest = z.infer<typeof desktopNativeRequestSchema>
 export type DesktopNativeHandler = (
   request: DesktopNativeRequest,

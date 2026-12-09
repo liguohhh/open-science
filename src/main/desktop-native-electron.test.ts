@@ -69,7 +69,8 @@ describe('native operations requested by the Node runtime', () => {
     const request = {
       operation: 'research-video-check' as const,
       htmlPath: join(tmpdir(), 'player.html'),
-      includeFrames: true
+      includeFrames: true,
+      attemptContext: { operationId: randomUUID(), invocationId: randomUUID(), attempt: 2 }
     }
     mocks.checkFilm.mockResolvedValue({ issues: [], frames: [] })
     await expect(

@@ -659,3 +659,34 @@ it('projects bounded Film provider and animation diagnostics', () => {
   for (const key of Object.keys(privateData))
     expect(projected.diagnostics ?? {}).not.toHaveProperty(key)
 })
+
+it('keeps Film review timing while omitting paths and unknown stages', () => {
+  const data = {
+    operationId: 'film-operation',
+    invocationId: 'film-attempt',
+    requestId: 'film-review',
+    attempt: 1,
+    aspect: '9x16',
+    phase: 'player-ready',
+    outcome: 'timeout',
+    retryCount: 0,
+    durationMs: 30_004,
+    stagesMs: { 'read-html': 4, 'load-url': 301, 'player-ready': 29_695 },
+    reason: 'crashed',
+    exitCode: 1
+  }
+  const projected = projectDiagnosticLog({
+    scope: 'research-video',
+    msg: 'film review timing',
+    data: {
+      ...data,
+      htmlPath: '/private/session/player.html',
+      stagesMs: { ...data.stagesMs, 'private-stage': 10, 'capture-frames': -1 }
+    }
+  })
+  expect(projected).toEqual({
+    scope: 'research-video',
+    event: 'film review timing',
+    diagnostics: data
+  })
+})

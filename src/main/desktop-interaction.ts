@@ -10,7 +10,8 @@ import type {
   desktopOpenOptionsSchema,
   desktopSaveOptionsSchema,
   desktopMessageOptionsSchema,
-  DesktopNativeOperation
+  DesktopNativeOperation,
+  FilmHtmlCheckRequest
 } from './desktop-native-contract'
 import { readFile, rm } from 'node:fs/promises'
 import { ApplicationCommandError } from '../shared/application-command-contract'
@@ -25,7 +26,7 @@ export type DesktopInteraction = Readonly<{
   hasFocusedWindow: () => boolean
   hasWindow: () => boolean
   checkResearchVideoHtml?: (
-    request: { htmlPath: string; includeFrames: boolean; sceneVideo?: true },
+    request: FilmHtmlCheckRequest,
     signal: AbortSignal
   ) => Promise<FilmVisualResult>
   renderResearchVideo?: (

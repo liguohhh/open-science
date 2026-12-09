@@ -11,6 +11,7 @@ import {
   OPENCODE_CLASSIFICATION_FAILURE_EVENT,
   openCodeClassificationDiagnosticSchema
 } from '../diagnostics/opencode-classification'
+import { FILM_REVIEW_PHASES } from '../research-video/review-timing'
 
 /** Diagnostic projections keep only known evidence fields and bounded redacted error text. */
 type ObjectValue = Record<string, unknown>
@@ -477,6 +478,8 @@ export function projectDiagnosticLog(
     if (data.lane === 0 || data.lane === 1) diagnostic.lane = data.lane
     if (typeof data.totalMs === 'number' && Number.isFinite(data.totalMs) && data.totalMs >= 0)
       diagnostic.totalMs = data.totalMs
+    if (source.msg === 'film review timing' && (data.aspect === '16x9' || data.aspect === '9x16'))
+      diagnostic.aspect = data.aspect
     const stages = object(data.stagesMs)
     const stagesMs: ObjectValue = {}
     for (const phase of [
@@ -494,7 +497,8 @@ export function projectDiagnosticLog(
       'build',
       'verifying',
       'repairing',
-      'publishing'
+      'publishing',
+      ...(source.msg === 'film review timing' ? FILM_REVIEW_PHASES : [])
     ]) {
       const ms = stages[phase]
       if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) stagesMs[phase] = ms

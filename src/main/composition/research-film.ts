@@ -612,12 +612,18 @@ export async function composeResearchFilm({
     verifyScenePlayer: async (htmlPath, signal) => {
       const check = desktopFileInteraction().checkResearchVideoHtml
       if (!check) throw new Error('The desktop HTML film checker is unavailable.')
-      await check({ htmlPath, includeFrames: false, sceneVideo: true }, signal)
+      await check(
+        { htmlPath, includeFrames: false, sceneVideo: true, attemptContext: currentFilmAttempt() },
+        signal
+      )
     },
     reviewPlayer: async (_source, htmlPath, _spec, signal) => {
       const check = desktopFileInteraction().checkResearchVideoHtml
       if (!check) throw new Error('The desktop HTML film checker is unavailable.')
-      const { issues } = await check({ htmlPath, includeFrames: false }, signal)
+      const { issues } = await check(
+        { htmlPath, includeFrames: false, attemptContext: currentFilmAttempt() },
+        signal
+      )
       signal.throwIfAborted()
       filmLog.info('film HTML checked', { ...currentFilmAttempt(), issues: issues.length })
       return issues
