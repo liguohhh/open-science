@@ -462,29 +462,34 @@
   }
 
   // ---- cue resolution (same syntax as the spec): "1", "1+0.4", "1:thrust", "1.end", "end-1.5" ----
-  function cueTime(cue, sc) {
-    if (typeof cue === 'number') return cue
-    const m = String(cue).match(
+  const normalizeCueWord = (word) => word.toLowerCase().replace(/[^\p{L}\p{N}_.%,]/gu, '')
+  function cueTime(cue, sc, warnings) {
+    if (Number.isFinite(cue)) return cue
+    const text = typeof cue === 'string' ? cue : ''
+    const m = text.match(
       /^(end|\d+)(\.end|:([^\s+-]+(?:-[^\s+\d-][^\s+-]*)*))?([+-]\d+(?:\.\d+)?)?$/
     )
-    if (!m) throw new Error(`bad cue '${cue}' (use e.g. "1", "1:thrust", "1.end+0.3", "end-1")`)
-    const off = parseFloat(m[4] || 0)
-    if (m[1] === 'end') {
-      if (m[2]) throw new Error(`Invalid end cue: ${cue}`)
-      return sc.dur + off
+    const off = Number(m?.[4] || 0)
+    if (m?.[1] === 'end' && !m[2]) return sc.dur + off
+    const line = m && sc.lines[+m[1]]
+    if (line && !m[2]) return line.t0 + off
+    if (line && m[2] === '.end') return line.t1 + off
+    const bare = !m && /^[\p{L}\p{N}][\p{L}\p{N}_.%,-]*$/u.test(text)
+    const key = normalizeCueWord(m?.[3] || (bare ? text : ''))
+    if (key) {
+      for (const candidate of line ? [line] : bare ? sc.lines : []) {
+        const word = candidate.words.find(([token]) => normalizeCueWord(token).startsWith(key))
+        if (word) return word[1] + off
+      }
     }
-    const ln = sc.lines[+m[1]]
-    if (!ln) throw new Error(`cue '${cue}': the scene has lines 0–${sc.lines.length - 1}`)
-    if (!m[2]) return ln.t0 + off
-    if (m[2] === '.end') return ln.t1 + off
-    const normalize = (word) => word.toLowerCase().replace(/[^\p{L}\p{N}_.%,]/gu, '')
-    const key = normalize(m[3])
-    const w = key && ln.words.find(([word]) => normalize(word).startsWith(key))
-    if (!w)
-      throw new Error(
-        `cue '${cue}': no word starting with '${m[3]}' in line ${m[1]} ("${ln.caption}")`
-      )
-    return w[1] + off
+    const warning =
+      "Unresolved animation cue '" +
+      text.slice(0, 48) +
+      "'; using the " +
+      (line ? 'caption' : 'scene') +
+      ' start.'
+    if (warnings.length < 8 && !warnings.includes(warning)) warnings.push(warning)
+    return line?.t0 ?? 0
   }
 
   // ---- one animation = one canvas + a compiled draw(k) ----
@@ -583,6 +588,7 @@
     if (!fn) compileError = 'Animation function is missing'
     const diag = {
       errors: compileError ? [compileError] : [],
+      cueWarnings: [],
       outside: [],
       textHits: [],
       small: [],
@@ -594,6 +600,7 @@
       cardSpill: []
     }
     const sc = ctx.scene
+    const resolveCue = (cue) => cueTime(cue, sc, diag.cueWarnings)
     const tables = window.DATA.tables || {}
     const cache = {}
 
@@ -770,14 +777,14 @@
           return im
         },
         asset: (name) => `assets/${name}`,
-        cue: (c) => cueTime(c, sc),
+        cue: resolveCue,
         // progress 0→1 of time through [a, b] (numbers or cues), eased
         seg(a, b, e = 'inOut') {
-          const A0 = cueTime(a, sc),
-            B0 = cueTime(b, sc)
+          const A0 = resolveCue(a),
+            B0 = resolveCue(b)
           return (EASE[e] || EASE.inOut)(clamp((t - A0) / (B0 - A0 || 1e-6)))
         },
-        since: (c) => t - cueTime(c, sc),
+        since: (c) => t - resolveCue(c),
         wave: (period = 1, phase = 0) => Math.sin((t / period + phase) * 2 * Math.PI),
         rand: (seed) => hash(seed),
         // gravity: drop from rest at height h0 (m) for dt seconds → { h, v (m/s, down), landed, tLand }
@@ -800,7 +807,7 @@
         // value that follows the voice: keys [[cue or seconds, value], ...] → value now (eased between keys, held outside them).
         // Use it to map data time (or any quantity) so the data's key moments land on the words that name them.
         timeline(keys, e = 'linear') {
-          const ks = keys.map(([c, v]) => [cueTime(c, sc), v]).sort((a, b) => a[0] - b[0])
+          const ks = keys.map(([c, v]) => [resolveCue(c), v]).sort((a, b) => a[0] - b[0])
           if (t <= ks[0][0]) return ks[0][1]
           for (let i = 1; i < ks.length; i++)
             if (t <= ks[i][0])

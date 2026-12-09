@@ -499,6 +499,15 @@ export function projectDiagnosticLog(
       /^anims\/[a-zA-Z0-9][\w-]{0,100}\.js$/.test(data.animationFile)
     )
       diagnostic.animationFile = data.animationFile
+    if (
+      source.msg === 'film animation syntax rejected' &&
+      typeof data.syntaxContext === 'string' &&
+      /^[()[\]{}<>.,:=;+*/?!&|'"` …-]{1,120}$/u.test(data.syntaxContext)
+    )
+      diagnostic.syntaxContext = data.syntaxContext
+    for (const key of ['maxOutputTokens', 'firstTextTimeoutMs']) {
+      if (Number.isSafeInteger(data[key]) && Number(data[key]) > 0) diagnostic[key] = data[key]
+    }
     if (data.animationRole === 'shared' || data.animationRole === 'scene')
       diagnostic.animationRole = data.animationRole
     if (['draft', 'correction', 'checkpoint'].includes(data.validationAttempt as string))

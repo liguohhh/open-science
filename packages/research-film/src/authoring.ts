@@ -406,8 +406,10 @@ export async function authorResearchFilmSource(options: {
   ) => void
   onAnimationSyntaxError?: (
     failure: FilmAnimationSyntaxFailure,
-    attempt: FilmValidationAttempt
+    attempt: FilmValidationAttempt,
+    syntaxContext?: string
   ) => void
+  onAnimationRepairFallback?: (file: string, category: string) => void
 }): Promise<{
   specPath: string
   title: string
@@ -687,7 +689,8 @@ export async function authorResearchFilmSource(options: {
     options.onAnimations,
     options.visualIssues,
     options.reviewedScripts,
-    options.onAnimationSyntaxError
+    options.onAnimationSyntaxError,
+    options.onAnimationRepairFallback
   )
   signal.throwIfAborted()
   const specPath = join(directory, 'video.json')

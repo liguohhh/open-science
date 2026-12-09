@@ -1087,9 +1087,11 @@ export function createResearchVideoPresentationOwner(options: {
               }),
             onAnimationSyntaxError: (
               { animationFile, role, completed, total, category },
-              attempt
+              attempt,
+              syntaxContext
             ) =>
               log.info('film animation syntax rejected', {
+                syntaxContext,
                 ...context(),
                 phase: stage,
                 animationFile,
@@ -1098,6 +1100,13 @@ export function createResearchVideoPresentationOwner(options: {
                 index: completed,
                 totalUnits: total,
                 errorCategory: category
+              }),
+            onAnimationRepairFallback: (animationFile, errorCategory) =>
+              log.warn('film animation repair retained previous script', {
+                ...context(),
+                phase: 'repairing',
+                animationFile,
+                errorCategory
               }),
             onAnimations(completed, total) {
               if (signal.aborted) return

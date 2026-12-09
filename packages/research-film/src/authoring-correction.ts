@@ -24,7 +24,8 @@ export async function writeWithResearchFilmCorrection<T>(
   key = 'screenplay',
   feedback?: string,
   serialize?: (parsed: T, output: string) => string,
-  cacheVisualRepair = false
+  cacheVisualRepair = false,
+  recoverRejectedReplacement?: (error: unknown) => T
 ): Promise<T> {
   const saved = await checkpoint?.read(key)
   const repairKey =
@@ -64,6 +65,8 @@ export async function writeWithResearchFilmCorrection<T>(
     } catch (error) {
       signal.throwIfAborted()
       const incomplete = error instanceof ResearchFilmIncompleteError
+      if (attempt > 0 && recoverRejectedReplacement && (output !== undefined || incomplete))
+        return recoverRejectedReplacement(error)
       if (
         attempt > 0 &&
         feedback &&

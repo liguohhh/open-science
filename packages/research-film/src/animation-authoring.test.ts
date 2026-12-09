@@ -270,7 +270,8 @@ it('classifies markup only after a syntax failure and preserves legal JavaScript
       completed: 0,
       total: 2
     }),
-    'draft'
+    'draft',
+    expect.stringContaining('<')
   )
   expect(await readFile(join(root, 'anims/hook.js'), 'utf8')).toContain('1 < 2')
 })
@@ -529,3 +530,104 @@ it('reuses a completed visual repair when a sibling fails and the same feedback 
   )
   expect(await readFile(join(secondRoot, 'anims/finished.js'), 'utf8')).toContain('repaired marker')
 })
+
+it.each([
+  'k.seg("0", "rarer")',
+  'k.seg("bare", 1)',
+  'k.since(`bare`)',
+  'k.timeline([[0, "ignored"], ["exchange", 1]])'
+])('corrects literal caption timing in %s', async (invalid) => {
+  const root = await directory()
+  const valid =
+    'k.timeline([["0:heat", "exchange"], [k.since("end-1"), 2]]); k.seg(0, "0.end", "linear");'
+  const writer = vi
+    .fn()
+    .mockResolvedValueOnce('function satellite() {}')
+    .mockResolvedValueOnce(invalid)
+    .mockResolvedValueOnce(valid)
+  await writeResearchVideoAnimations(original, root, writer, new AbortController().signal)
+  expect(writer.mock.calls[2][2].error).toContain('invalid cue')
+  expect(await readFile(join(root, 'anims/hook.js'), 'utf8')).toBe(valid)
+})
+
+it('unwraps a single JS response and records only syntax punctuation from rejected markup', async () => {
+  const root = await directory()
+  const code = 'const literal = "<think>keep</think>"; satellite(k);'
+  const writer = vi
+    .fn()
+    .mockResolvedValueOnce('function satellite() {}')
+    .mockResolvedValueOnce('<think>private thoughts</think>\n<table id="patient123">')
+    .mockResolvedValueOnce(
+      '<think>private</think>\nHere is the script:\n```js\n' + code + '\n```\nDone.'
+    )
+  const report = vi.fn()
+  await writeResearchVideoAnimations(
+    original,
+    root,
+    writer,
+    new AbortController().signal,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    report
+  )
+  expect(report.mock.calls[0][0].category).toBe('markup')
+  expect(report.mock.calls[0][2]).toMatch(/^<[^a-z0-9]*>$/i)
+  expect(await readFile(join(root, 'anims/hook.js'), 'utf8')).toBe(code)
+})
+
+it.each(['layout', 'render', 'transport'] as const)(
+  'retains only a playable layout repair on %s failure',
+  async (kind) => {
+    const root = await directory()
+    const spec = structuredClone(original)
+    const scripts = ['anims/matrix.js', 'anims/prevalence.js', 'anims/metrics.js']
+    spec.scenes[0].panels = scripts.map((script) => ({
+      type: 'animation',
+      script,
+      use: [],
+      size: 'band',
+      box: 'plain'
+    }))
+    const old = 'k.ctx.fillRect(0, 0, 2, 2);'
+    const reviewed = new Map(scripts.map((name) => [name, old]))
+    const fixes = scripts.map((script, i) => ({
+      script,
+      scene: 'hook',
+      message: 'review finding',
+      ...(i === 1 || kind === 'render' ? { renderFailure: true as const } : { textLayout: true })
+    }))
+    const warn = vi.fn()
+    const writer = vi.fn(async ({ path }) => {
+      if (path !== scripts[0]) return 'k.ctx.fillRect(1, 1, 2, 2);'
+      if (kind === 'transport') throw new Error('transport unavailable')
+      return '<div/>'
+    })
+    const pending = writeResearchVideoAnimations(
+      spec,
+      root,
+      writer,
+      new AbortController().signal,
+      undefined,
+      undefined,
+      fixes,
+      reviewed,
+      undefined,
+      warn
+    )
+    if (kind !== 'layout') {
+      await expect(pending).rejects.toThrow(
+        kind === 'render' ? 'Could not compile' : 'transport unavailable'
+      )
+      expect(warn).not.toHaveBeenCalled()
+      return
+    }
+    await pending
+    expect(writer.mock.calls.filter(([input]) => input.path === scripts[0])).toHaveLength(2)
+    expect(warn).toHaveBeenCalledWith(scripts[0], 'markup')
+    expect(await readFile(join(root, scripts[0]), 'utf8')).toBe(old)
+    for (const script of scripts.slice(1))
+      expect(await readFile(join(root, script), 'utf8')).toContain('fillRect(1, 1')
+  }
+)

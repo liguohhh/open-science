@@ -633,10 +633,14 @@ it('projects bounded Film provider and animation diagnostics', () => {
     retryCount: 1,
     animationFile: 'anims/subject.js',
     animationRole: 'shared',
+    syntaxContext: '<… …="…">',
     attempt: 'correction'
   }
-  expect(projectDiagnosticLog({ scope: 'research-video', data })).toMatchObject({
+  expect(
+    projectDiagnosticLog({ scope: 'research-video', msg: 'film animation syntax rejected', data })
+  ).toMatchObject({
     diagnostics: {
+      syntaxContext: data.syntaxContext,
       requestId: data.requestId,
       phase: data.phase,
       providerFailureId: data.providerFailureId,
@@ -653,9 +657,14 @@ it('projects bounded Film provider and animation diagnostics', () => {
     providerHttpStatus: '503',
     retryCount: 'private count',
     animationFile: 'anims/../private.js',
-    prompt: 'private script'
+    prompt: 'private script',
+    syntaxContext: '<section>private content</section>'
   }
-  const projected = projectDiagnosticLog({ scope: 'research-video', data: privateData })
+  const projected = projectDiagnosticLog({
+    scope: 'research-video',
+    msg: 'film animation syntax rejected',
+    data: privateData
+  })
   for (const key of Object.keys(privateData))
     expect(projected.diagnostics ?? {}).not.toHaveProperty(key)
 })

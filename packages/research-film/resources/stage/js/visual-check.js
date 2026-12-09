@@ -95,6 +95,8 @@ window.__checkFilm = () => {
           error !==
           'CSS animations/transitions run on the wall clock — set styles from k.t every frame instead'
       )
+      for (const warning of a.diag.cueWarnings ?? [])
+        report(scene.id, warning, script, { textLayout: false })
       for (const error of a.diag.errors)
         report(
           scene.id,
