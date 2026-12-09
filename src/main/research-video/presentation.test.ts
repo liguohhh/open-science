@@ -41,7 +41,7 @@ import { researchFilmScopeKey } from './stored-presentation'
 const { timing } = vi.hoisted(() => ({ timing: vi.fn() }))
 vi.mock('@aipoch/diagnostics/node', async (original) => ({
   ...(await original<typeof import('@aipoch/diagnostics/node')>()),
-  createLogger: () => ({ info: timing })
+  createLogger: () => ({ info: timing, warn: timing })
 }))
 
 vi.mock('@aipoch/durable-files', async (original) => {
@@ -285,6 +285,12 @@ it('generates a persistent presentation directly from read-only history without 
     attempt: 1,
     sessionId: request.sessionId,
     activeBranchId: undefined,
+    mode: 'research-explanation',
+    surface: 'electron',
+    phase: 'publishing',
+    filmStep: 5,
+    filmDurationSeconds: result.duration,
+    visualIssueCount: result.visualIssueCount,
     outcome: 'completed',
     totalMs: expect.any(Number),
     stagesMs: {
@@ -1727,7 +1733,7 @@ it('correlates preparation failures without retaining private error text', async
   const started = timing.mock.calls.find(([event]) => event === 'film invocation started')![1]
   expect(started.invocationId).toBeTruthy()
   expect(timing).toHaveBeenCalledWith(
-    'film attempt stopped',
+    'generation timing',
     expect.objectContaining({
       invocationId: started.invocationId,
       operationId: started.operationId,
@@ -1736,10 +1742,6 @@ it('correlates preparation failures without retaining private error text', async
       outcome: 'failed',
       errorCategory: 'permission'
     })
-  )
-  expect(timing).toHaveBeenCalledWith(
-    'generation timing',
-    expect.objectContaining({ invocationId: started.invocationId })
   )
   expect(JSON.stringify(timing.mock.calls)).not.toContain('private research')
   expect(JSON.stringify(timing.mock.calls)).not.toContain('/private/path')
@@ -1757,11 +1759,11 @@ it('records an incomplete narration installation without starting authoring', as
   await owner.close()
   expect(f.options.writeScreenplay).not.toHaveBeenCalled()
   expect(timing).toHaveBeenCalledWith(
-    'film attempt stopped',
+    'generation timing',
     expect.objectContaining({
       sessionId: request.sessionId,
       phase: 'narration-install',
-      errorCategory: 'installation-incomplete'
+      failureCode: 'narration-install-incomplete'
     })
   )
 })

@@ -4,7 +4,8 @@ import {
   researchFilmTokenCounter
 } from '../research-video/input-context'
 import type { LocalModelSnapshot } from '../../shared/local-models'
-import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
+import { diagnosticErrorFields } from '@aipoch/diagnostics/node'
+import { filmLog, filmFailureFields, FilmDiagnosticError } from '../research-video/diagnostics'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -175,7 +176,11 @@ export async function composeResearchFilm({
     const snapshot = await settingsService.getSettingsView()
     signal.throwIfAborted()
     const provider = snapshot.providers.find((entry) => entry.id === target.providerId)
-    if (!provider) throw new Error('The selected research film provider is unavailable.')
+    if (!provider)
+      throw new FilmDiagnosticError(
+        'provider-unavailable',
+        'The selected research film provider is unavailable.'
+      )
     const model = target.model.kind === 'required' ? target.model.id : provider.model
     return {
       target,
@@ -186,7 +191,6 @@ export async function composeResearchFilm({
       })
     }
   }
-  const filmLog = createLogger('research-video')
   const targets = new WeakMap<ResearchVideoSessionSource, ReturnType<typeof capture>>()
   const targetFor = (
     source: ResearchVideoSessionSource,
@@ -236,13 +240,17 @@ export async function composeResearchFilm({
       signal.throwIfAborted()
       const failure =
         targetDeadline.aborted && error === targetDeadline.reason
-          ? new Error('Research film model setup timed out. Try again.')
+          ? new FilmDiagnosticError(
+              'model-target-timeout',
+              'Research film model setup timed out. Try again.'
+            )
           : error
       filmLog.info('film model target failed', {
         ...currentFilmAttempt(),
         sessionId: source.provenance.sessionId,
         activeBranchId: source.provenance.branchId,
-        ...diagnosticErrorFields(failure)
+        mode: source.provenance.mode ?? 'research-explanation',
+        ...filmFailureFields(failure)
       })
       throw failure
     })
@@ -289,6 +297,7 @@ export async function composeResearchFilm({
             : undefined,
         sessionId: source.provenance.sessionId,
         activeBranchId: source.provenance.branchId,
+        mode: source.provenance.mode ?? 'research-explanation',
         phase,
         purpose,
         frameworkId: target.frameworkId,
@@ -485,7 +494,12 @@ export async function composeResearchFilm({
     onOutcome: (outcome) =>
       runTaskNotificationInBackground(
         () => taskNotifications.handleResearchFilmOutcome(outcome),
-        (error) => filmLog.warn('film notification failed', diagnosticErrorFields(error))
+        (error) =>
+          filmLog.warn('film notification failed', {
+            invocationId: outcome.invocationId,
+            sessionId: outcome.sessionId,
+            ...filmFailureFields(error)
+          })
       ),
     mutate: (request, work) =>
       sessionPersistenceCoordinator.runSessionMutation(request.projectId, request.sessionId, work),
@@ -525,32 +539,44 @@ export async function composeResearchFilm({
     checkReadiness: async (signal) => {
       const readiness = await settingsService.getPreflight(signal)
       signal?.throwIfAborted()
+      const frameworkId = readiness.agentFrameworkId
       if (!readiness.agentReady)
-        throw new Error(
-          'Set up the selected agent runtime in Settings before generating a research film.'
+        throw new FilmDiagnosticError(
+          'runtime-not-ready',
+          'Set up the selected agent runtime in Settings before generating a research film.',
+          { frameworkId, runtimeStatus: readiness.runtimeReadiness.status }
         )
       const providerReadiness = readiness.providerReadiness
       if (providerReadiness.status === 'missing')
-        throw new Error('Select a model in Settings before generating a research film.')
+        throw new FilmDiagnosticError(
+          'provider-not-selected',
+          'Select a model in Settings before generating a research film.',
+          { frameworkId }
+        )
       // The onboarding gate also requires a matching historical validation record. Generation
       // only blocks known unavailability; the inference runtime owns the actual provider route.
       if (providerReadiness.status === 'not_ready' && providerReadiness.reason) {
-        if (providerReadiness.reason === 'credential_invalid')
-          throw new Error(
-            'The selected provider credentials are unavailable. Check them in Settings.'
-          )
-        if (providerReadiness.reason === 'model-not-found')
-          throw new Error('The selected model is unavailable. Select another model in Settings.')
-        if (providerReadiness.reason === 'incompatible')
-          throw new Error("This provider isn't compatible with the active agent framework.")
-        throw new Error(
-          'Check the selected model and credentials in Settings before generating a research film.'
+        const messages: Partial<Record<typeof providerReadiness.reason, string>> = {
+          credential_invalid:
+            'The selected provider credentials are unavailable. Check them in Settings.',
+          'model-not-found': 'The selected model is unavailable. Select another model in Settings.',
+          incompatible: "This provider isn't compatible with the active agent framework."
+        }
+        throw new FilmDiagnosticError(
+          'provider-not-ready',
+          messages[providerReadiness.reason] ??
+            'Check the selected model and credentials in Settings before generating a research film.',
+          { frameworkId, providerReadinessReason: providerReadiness.reason }
         )
       }
       const snapshot = await settingsService.getSettingsView()
       signal?.throwIfAborted()
       const provider = snapshot.providers.find((entry) => entry.id === snapshot.activeProviderId)
-      if (!provider) throw new Error('The selected research film provider is unavailable.')
+      if (!provider)
+        throw new FilmDiagnosticError(
+          'provider-unavailable',
+          'The selected research film provider is unavailable.'
+        )
       const model = snapshot.activeModel ?? provider.model
       const count = researchFilmTokenCounter({
         frameworkId: snapshot.agentFrameworkId,
@@ -568,7 +594,8 @@ export async function composeResearchFilm({
         ) +
           512
       )
-        throw new Error(
+        throw new FilmDiagnosticError(
+          'input-limit',
           'The selected model input limit cannot fit the research film instructions. Select a model with a larger input limit.'
         )
     },
@@ -625,7 +652,13 @@ export async function composeResearchFilm({
         signal
       )
       signal.throwIfAborted()
-      filmLog.info('film HTML checked', { ...currentFilmAttempt(), issues: issues.length })
+      filmLog.info('film HTML checked', {
+        ...currentFilmAttempt(),
+        mode: 'research-explanation',
+        phase: 'verifying',
+        outcome: 'completed',
+        visualIssueCount: issues.length
+      })
       return issues
     },
     checkGenerationAdmission: researchVideoGenerate.assertReady,

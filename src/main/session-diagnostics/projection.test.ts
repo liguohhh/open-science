@@ -668,6 +668,8 @@ it('keeps Film review timing while omitting paths and unknown stages', () => {
     attempt: 1,
     aspect: '9x16',
     phase: 'player-ready',
+    mode: 'research-explanation',
+    failureCode: 'render-timeout',
     outcome: 'timeout',
     retryCount: 0,
     durationMs: 30_004,
@@ -689,4 +691,31 @@ it('keeps Film review timing while omitting paths and unknown stages', () => {
     event: 'film review timing',
     diagnostics: data
   })
+})
+
+it('preserves bounded Film preflight reasons and drops provider details', () => {
+  const data = {
+    sessionId: 'film-session',
+    requestId: 'film-probe',
+    mode: 'research-explanation',
+    phase: 'readiness',
+    outcome: 'failed',
+    frameworkId: 'claude-code',
+    failureCode: 'provider-not-ready',
+    providerReadinessReason: 'credential_invalid',
+    durationMs: 121
+  }
+  expect(
+    projectDiagnosticLog({
+      scope: 'research-video',
+      msg: 'film preflight failed',
+      data: { ...data, apiKey: 'private-secret', filePath: '/private/credentials.json' }
+    })
+  ).toEqual({ scope: 'research-video', event: 'film preflight failed', diagnostics: data })
+  expect(
+    projectDiagnosticLog({
+      scope: 'research-video',
+      data: { failureCode: 'custom-secret', providerReadinessReason: 'private URL' }
+    }).diagnostics
+  ).toBeUndefined()
 })

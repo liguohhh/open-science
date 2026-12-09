@@ -21,9 +21,9 @@ import {
 import { waitForFilmStep } from './wait'
 import { createFilmReviewTiming, type FilmReviewStep } from './review-timing'
 import type { FilmHtmlCheckRequest } from '../desktop-native-contract'
-import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
+import { diagnosticErrorFields } from '@aipoch/diagnostics/node'
+import { filmLog as log, FilmDiagnosticError } from './diagnostics'
 
-const log = createLogger('research-video')
 const activeProgress = new Map<string, ResearchVideoProgress>()
 const renderWaiters = new Set<() => void>()
 let renderActive = false
@@ -117,12 +117,12 @@ type FilmPlayerInspector<T> = (
   viewport: FilmViewport
 ) => Promise<T>
 
-class FilmPlayerLoadError extends Error {
+class FilmPlayerLoadError extends FilmDiagnosticError {
   constructor(
     readonly code: 'ERR_FAILED' | 'ERR_ABORTED',
-    cause: Error
+    override readonly cause: Error
   ) {
-    super(cause.message, { cause })
+    super('player-load-failed', cause.message)
   }
 }
 
@@ -184,7 +184,7 @@ async function openFilmPlayer<T>(
   )
   assertResearchVideoPlayerSize(Buffer.byteLength(html))
   if (!html.includes('<meta name="open-science-research-video" content="1">'))
-    throw new Error('Not a supported research video player')
+    throw new FilmDiagnosticError('player-unsupported', 'Not a supported research video player')
   for (let attempt = 0; ; attempt++) {
     try {
       return await inspectFilmPlayer(
@@ -200,8 +200,14 @@ async function openFilmPlayer<T>(
       if (!(error instanceof FilmPlayerLoadError)) throw error
       setupSignal.throwIfAborted()
       if (attempt > 0) throw error.cause
-      timing?.recordRetry()
-      log.info('film review load retry', { code: error.code, aspect, retryCount: 1 })
+      if (timing) timing.recordRetry(error.code)
+      else
+        log.info('film export load retry', {
+          phase: 'load-url',
+          code: error.code,
+          aspect,
+          retryCount: 1
+        })
     }
   }
 }
@@ -286,7 +292,8 @@ async function inspectFilmPlayer<T>(
       renderCall(() => window.webContents.executeJavaScript('window.__ready'))
     )) as FilmStage | null | undefined
     if (metadata == null)
-      throw new Error(
+      throw new FilmDiagnosticError(
+        'player-not-ready',
         'The research film player did not initialize. Regenerate the film and try again.'
       )
     if (
@@ -296,7 +303,7 @@ async function inspectFilmPlayer<T>(
       metadata.duration <= 0 ||
       metadata.duration > 3600
     )
-      throw new Error('Invalid research video stage')
+      throw new FilmDiagnosticError('player-invalid-stage', 'Invalid research video stage')
     setupSignal.throwIfAborted()
     return await inspectPlayer(window, metadata, setupSignal, viewport)
   } finally {
@@ -313,7 +320,7 @@ export async function checkResearchVideoHtml(
 ): Promise<FilmVisualResult> {
   const requestId = randomUUID()
   const check = async (aspect: '16x9' | '9x16'): Promise<FilmVisualResult> => {
-    const timing = createFilmReviewTiming(requestId, aspect, request.attemptContext)
+    const timing = createFilmReviewTiming(requestId, aspect, request)
     const checking = withFilmPlayer(
       request.htmlPath,
       parentSignal,
@@ -362,16 +369,18 @@ export async function checkResearchVideoHtml(
     )
     try {
       const result = await checking
-      timing.report('completed')
+      timing.report({ outcome: 'completed', visualIssueCount: result.issues.length })
       return result
     } catch (error) {
-      timing.report(
-        parentSignal.aborted && error === parentSignal.reason
-          ? 'cancelled'
-          : error instanceof Error && error.name === 'TimeoutError'
-            ? 'timeout'
-            : 'failed'
-      )
+      timing.report({
+        outcome:
+          parentSignal.aborted && error === parentSignal.reason
+            ? 'cancelled'
+            : error instanceof Error && error.name === 'TimeoutError'
+              ? 'timeout'
+              : 'failed',
+        error: classifyPlayerLoadError(error) ?? error
+      })
       throw error
     }
   }

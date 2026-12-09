@@ -311,6 +311,15 @@ export function createResearchFilmAuthor(
   }
 }
 
+export class ResearchFilmScreenplayAssetError extends Error {
+  constructor(
+    readonly category: 'invalid-path' | 'unstaged',
+    message: string
+  ) {
+    super(message)
+  }
+}
+
 function normalizeScreenplayAssets(
   spec: ResearchVideoScreenplay,
   stagedFiles: readonly string[],
@@ -319,7 +328,10 @@ function normalizeScreenplayAssets(
   const staged = new Set(stagedFiles)
   const normalize = (value: unknown, field: string): string | undefined => {
     if (!isPortableResearchVideoPath(value))
-      throw new Error(`Invalid portable asset path at ${field}: ${JSON.stringify(value)}.`)
+      throw new ResearchFilmScreenplayAssetError(
+        'invalid-path',
+        `Invalid portable asset path at ${field}: ${JSON.stringify(value)}.`
+      )
     if (staged.has(value)) return value
     const unprefixed = value.slice('files/'.length)
     if (value.startsWith('files/') && staged.has(unprefixed)) return unprefixed
@@ -328,7 +340,8 @@ function normalizeScreenplayAssets(
   const unavailable = (value: unknown, field: string, reason = ''): never => {
     const names = stagedFiles.slice(0, 16)
     const remaining = stagedFiles.length - names.length
-    throw new Error(
+    throw new ResearchFilmScreenplayAssetError(
+      'unstaged',
       `Unstaged asset at ${field}: ${JSON.stringify(value)}. Available staged files: ${JSON.stringify(names)}${
         remaining ? ` (+${remaining} more)` : ''
       }.${reason}`
@@ -387,6 +400,10 @@ export async function authorResearchFilmSource(options: {
   drawSessionApp?: 'switch' | 'continue'
   onAnimations?: (completed: number, total: number) => void
   onPreviewOmitted?: (field: string) => void
+  onScreenplayAssetError?: (
+    category: ResearchFilmScreenplayAssetError['category'],
+    attempt: FilmValidationAttempt
+  ) => void
   onAnimationSyntaxError?: (
     failure: FilmAnimationSyntaxFailure,
     attempt: FilmValidationAttempt
@@ -552,7 +569,7 @@ export async function authorResearchFilmSource(options: {
   }> => {
     return writeWithResearchFilmCorrection(
       (correction) => author.writeScreenplay(source, signal, correction, stagedFiles),
-      (output) => {
+      (output, attempt) => {
         const merged = mergeRepair(output)
         const parsed = parseResearchVideoScreenplay(merged, source.messages.length)
         const lastScene = parsed.scenes.at(-1)!
@@ -606,7 +623,13 @@ export async function authorResearchFilmSource(options: {
         )
           throw new Error('This version supports af_heart English narration at speed 1 only')
         signal.throwIfAborted()
-        normalizeScreenplayAssets(parsed, stagedFiles, options.onPreviewOmitted)
+        try {
+          normalizeScreenplayAssets(parsed, stagedFiles, options.onPreviewOmitted)
+        } catch (error) {
+          if (error instanceof ResearchFilmScreenplayAssetError)
+            options.onScreenplayAssetError?.(error.category, attempt)
+          throw error
+        }
         const original = parseResearchVideoScreenplayJson(
           merged
         ) as Partial<ResearchVideoScreenplay>

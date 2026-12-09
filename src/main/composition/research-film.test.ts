@@ -30,7 +30,7 @@ vi.mock('node:timers/promises', async (original) => ({
 }))
 vi.mock('@aipoch/diagnostics/node', async (original) => ({
   ...(await original<typeof import('@aipoch/diagnostics/node')>()),
-  createLogger: () => ({ info: mocks.log })
+  createLogger: () => ({ info: mocks.log, warn: mocks.log })
 }))
 vi.mock('../storage-root', () => ({ resolveDataRoot: () => mocks.root }))
 vi.mock('../runtime-metadata', () => ({ runtimeMetadata: () => ({ version: 'test' }) }))

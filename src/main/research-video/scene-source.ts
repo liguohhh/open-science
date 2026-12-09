@@ -5,6 +5,7 @@ import { parse } from 'parse5'
 import { readVideoSourceFile, type ResearchVideoSessionSource } from '@aipoch/research-film'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { SAFE_SEGMENT_PATTERN } from '../artifacts/storage-layout'
+import { FilmDiagnosticError } from './diagnostics'
 
 const MAX_SCENE_LAYERS = 32
 const SCENE_LAYER_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u
@@ -56,7 +57,7 @@ export async function stageSceneVideoSource(
       continue
     const sha256 = createHash('sha256').update(bytes).digest('hex')
     if (artifact.sha256 && artifact.sha256 !== sha256)
-      throw new Error('Research scene content changed.')
+      throw new FilmDiagnosticError('asset-changed', 'Research scene content changed.')
     if (job) await writeFile(join(job, 'scene.html'), bytes, { flag: 'wx', mode: 0o600, signal })
     return {
       ...source,

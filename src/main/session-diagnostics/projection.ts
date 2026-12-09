@@ -11,6 +11,8 @@ import {
   OPENCODE_CLASSIFICATION_FAILURE_EVENT,
   openCodeClassificationDiagnosticSchema
 } from '../diagnostics/opencode-classification'
+import { FILM_FAILURE_CODES, FILM_PROVIDER_READINESS_REASONS } from '../research-video/diagnostics'
+import { researchVideoResolutionSchema } from '@aipoch/research-film/contracts'
 import { FILM_REVIEW_PHASES } from '../research-video/review-timing'
 
 /** Diagnostic projections keep only known evidence fields and bounded redacted error text. */
@@ -443,6 +445,34 @@ export function projectDiagnosticLog(
       diagnostic.status = data.status
   }
   if (source.scope === 'research-video') {
+    if (FILM_FAILURE_CODES.some((code) => code === data.failureCode))
+      diagnostic.failureCode = data.failureCode
+    if (FILM_PROVIDER_READINESS_REASONS.some((reason) => reason === data.providerReadinessReason))
+      diagnostic.providerReadinessReason = data.providerReadinessReason
+    if (data.runtimeStatus === 'not_ready' || data.runtimeStatus === 'missing')
+      diagnostic.runtimeStatus = data.runtimeStatus
+    if (data.surface === 'electron' || data.surface === 'web') diagnostic.surface = data.surface
+    if (data.format === 'mp4') diagnostic.format = data.format
+    if (researchVideoResolutionSchema.options.some((resolution) => resolution === data.resolution))
+      diagnostic.resolution = data.resolution
+    if (
+      ['screenplay', 'script-review', 'animation', 'replay', 'scene-video'].some(
+        (phase) => phase === data.modelPhase
+      )
+    )
+      diagnostic.modelPhase = data.modelPhase
+    for (const key of ['resumeRequested', 'installNarration', 'modelUnavailable']) {
+      if (typeof data[key] === 'boolean') diagnostic[key] = data[key]
+    }
+    for (const key of ['filmStep', 'visualIssueCount', 'repairRound', 'maxRepairRounds']) {
+      if (Number.isSafeInteger(data[key]) && Number(data[key]) >= 0) diagnostic[key] = data[key]
+    }
+    if (
+      typeof data.filmDurationSeconds === 'number' &&
+      Number.isFinite(data.filmDurationSeconds) &&
+      data.filmDurationSeconds > 0
+    )
+      diagnostic.filmDurationSeconds = data.filmDurationSeconds
     if (identifier(data.invocationId))
       diagnostic.invocationId = diagnosticText(data.invocationId, options, 200)
     if (isAgentFrameworkId(data.frameworkId)) diagnostic.frameworkId = data.frameworkId
@@ -478,7 +508,12 @@ export function projectDiagnosticLog(
     if (data.lane === 0 || data.lane === 1) diagnostic.lane = data.lane
     if (typeof data.totalMs === 'number' && Number.isFinite(data.totalMs) && data.totalMs >= 0)
       diagnostic.totalMs = data.totalMs
-    if (source.msg === 'film review timing' && (data.aspect === '16x9' || data.aspect === '9x16'))
+    if (
+      ['film review timing', 'film review load retry', 'film export load retry'].includes(
+        source.msg as string
+      ) &&
+      (data.aspect === '16x9' || data.aspect === '9x16')
+    )
       diagnostic.aspect = data.aspect
     const stages = object(data.stagesMs)
     const stagesMs: ObjectValue = {}

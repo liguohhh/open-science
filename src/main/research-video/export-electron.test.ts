@@ -144,21 +144,31 @@ it('cancels queued exports and holds the shared partition until teardown complet
     expect(electron.protocol.unhandle).toHaveBeenCalledWith('https')
 
     cleaned.resolve()
-    expect(await firstExport).toEqual(
-      new Error('The research film player did not initialize. Regenerate the film and try again.')
-    )
-    expect(await secondExport).toEqual(new Error('Invalid research video stage'))
+    expect(await firstExport).toMatchObject({
+      message: 'The research film player did not initialize. Regenerate the film and try again.',
+      failureCode: 'player-not-ready'
+    })
+    expect(await secondExport).toMatchObject({
+      message: 'Invalid research video stage',
+      failureCode: 'player-invalid-stage'
+    })
     expect(electron.BrowserWindow).toHaveBeenCalledTimes(2)
     expect(electron.fromPartition).toHaveBeenCalledOnce()
     expect(electron.destroy).toHaveBeenCalledTimes(2)
     expect(electron.loadURL.mock.calls[0]).not.toEqual(electron.loadURL.mock.calls[1])
 
     electron.clearData.mockRejectedValueOnce(new Error('clear failed'))
-    expect(await start('first', first)).toEqual(new Error('Invalid research video stage'))
+    expect(await start('first', first)).toMatchObject({
+      message: 'Invalid research video stage',
+      failureCode: 'player-invalid-stage'
+    })
     electron.clearData.mockRejectedValueOnce(new Error('still dirty'))
     expect(await start('second', second)).toEqual(new Error('still dirty'))
     expect(electron.BrowserWindow).toHaveBeenCalledTimes(3)
-    expect(await start('second', second)).toEqual(new Error('Invalid research video stage'))
+    expect(await start('second', second)).toMatchObject({
+      message: 'Invalid research video stage',
+      failureCode: 'player-invalid-stage'
+    })
     expect(electron.BrowserWindow).toHaveBeenCalledTimes(4)
   } finally {
     first.abort()
@@ -273,14 +283,20 @@ it('bounds partition cleanup without mounting another player on a dirty partitio
     const mounted = electron.BrowserWindow.mock.calls.length
     const resets = electron.clearData.mock.calls.length
     await vi.advanceTimersByTimeAsync(5000)
-    expect(await first).toEqual(new Error('Invalid research video stage'))
+    expect(await first).toMatchObject({
+      message: 'Invalid research video stage',
+      failureCode: 'player-invalid-stage'
+    })
     // The prior reset is still pending; trying again must not start a second reset or window.
     expect(await start()).toEqual(new Error('Film export browser cleanup timed out.'))
     expect(electron.clearData).toHaveBeenCalledTimes(resets)
     expect(electron.BrowserWindow).toHaveBeenCalledTimes(mounted)
     cleared.resolve()
     vi.useRealTimers()
-    expect(await start()).toEqual(new Error('Invalid research video stage'))
+    expect(await start()).toMatchObject({
+      message: 'Invalid research video stage',
+      failureCode: 'player-invalid-stage'
+    })
     expect(electron.BrowserWindow).toHaveBeenCalledTimes(mounted + 1)
   } finally {
     cleared.resolve()
