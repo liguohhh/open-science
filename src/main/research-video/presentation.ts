@@ -7,6 +7,7 @@ import {
   RESEARCH_VIDEO_STATUS_TIMEOUT_MS,
   RESEARCH_VIDEO_STATUS_TIMEOUT_MESSAGE,
   RESEARCH_FILM_BUSY_MESSAGE,
+  RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE,
   RESEARCH_FILM_SCENE_REQUIRED,
   researchVideoPresentationRequestSchema,
   researchVideoStatusRequestSchema,
@@ -26,6 +27,7 @@ import { researchVideoSessionSource, researchVideoGenerationBlock } from './sess
 import {
   generateResearchFilm,
   ResearchFilmAnimationSyntaxError,
+  ResearchFilmOutputLimitError,
   REPLAY_RUNTIME_VERSION,
   ResearchVideoWorkerError,
   ResearchVideoSpeechCleanupError,
@@ -391,6 +393,8 @@ export function createResearchVideoPresentationOwner(options: {
           } else if (saved.animationFailure) {
             state.animationFailure = saved.animationFailure
             state.error = saved.animationFailure.syntaxMessage
+          } else if (saved.outputLimit) {
+            state.error = RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE
           }
         }
         if (saved.step === 3 && saved.total)
@@ -778,6 +782,7 @@ export function createResearchVideoPresentationOwner(options: {
         saved = { ...resumable, attempt: resumable.attempt + 1 }
         if (saved.version === 2) {
           delete saved.terminalPhase
+          delete saved.outputLimit
           delete saved.providerFailure
           delete saved.animationFailure
         }
@@ -1124,6 +1129,8 @@ export function createResearchVideoPresentationOwner(options: {
         reported instanceof ResearchFilmAnimationSyntaxError ? reported.failure : undefined
       if (saved?.version === 2) {
         saved.terminalPhase = cancelled && !closed ? 'cancelled' : undefined
+        saved.outputLimit =
+          !cancelled && reported instanceof ResearchFilmOutputLimitError ? true : undefined
         saved.providerFailure = cancelled ? undefined : providerFailure
         if (animationFailure)
           saved.animationFailure = {

@@ -52,6 +52,7 @@ export const pendingFilmSchema = z.discriminatedUnion('version', [
       version: z.literal(2),
       mode: researchFilmModeSchema,
       terminalPhase: z.literal('cancelled').optional(),
+      outputLimit: z.literal(true).optional(),
       providerFailure: researchFilmProviderFailureSchema.optional(),
       animationFailure: researchFilmAnimationFailureSchema.optional()
     })

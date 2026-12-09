@@ -1,6 +1,7 @@
 import { writeDurableJsonFile } from '@aipoch/durable-files'
 import {
   parseResearchVideoScreenplay,
+  ResearchFilmOutputLimitError,
   ResearchVideoBuildCleanupError,
   ResearchVideoSpeechCleanupError
 } from '@aipoch/research-film'
@@ -21,6 +22,7 @@ import type { PersistedChatSession } from '../../shared/session-persistence'
 import { createLinearConversationGraph } from '../../shared/conversation-graph'
 import {
   RESEARCH_FILM_BUSY_MESSAGE,
+  RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE,
   type ResearchVideoActiveSession
 } from '../../shared/research-video-presentation'
 import {
@@ -1674,6 +1676,41 @@ it('does not persist a checkpoint whose JSON escaping exceeds the recovery budge
   const checkpoint = filmAuthoringCheckpoint(f.options.dataRoot(), vi.fn())
   await checkpoint.save('screenplay', '\\'.repeat(4 * 1024 * 1024))
   expect(await readdir(f.options.dataRoot())).toEqual([])
+})
+
+it('restores the model output limit diagnostic after restart and clears it on resume', async () => {
+  const f = await fixture()
+  const limit = new ResearchFilmOutputLimitError(RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE)
+  f.options.writeScreenplay.mockRejectedValueOnce(limit).mockRejectedValueOnce(limit)
+  const first = createResearchVideoPresentationOwner(f.options)
+  await first.start(request)
+  await vi.waitFor(async () =>
+    expect((await first.status(request)).error).toBe(RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE)
+  )
+  await first.close()
+
+  const reopened = createResearchVideoPresentationOwner(f.options)
+  try {
+    expect(await reopened.status(request)).toMatchObject({
+      canResume: true,
+      filmStep: 2,
+      error: RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE
+    })
+    f.options.writeScreenplay.mockRejectedValueOnce(new Error('A different model failure.'))
+    await reopened.start({ ...request, resume: true })
+    await vi.waitFor(async () =>
+      expect((await reopened.status(request)).error).toBe('A different model failure.')
+    )
+  } finally {
+    await reopened.close()
+  }
+
+  const final = createResearchVideoPresentationOwner(f.options)
+  try {
+    expect((await final.status(request)).error).toBeUndefined()
+  } finally {
+    await final.close()
+  }
 })
 
 it('correlates preparation failures without retaining private error text', async () => {

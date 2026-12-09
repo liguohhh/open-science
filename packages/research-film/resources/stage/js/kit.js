@@ -1532,21 +1532,24 @@
         )
         if (chartLabels.length) {
           g.save()
-          g.setTransform(dpr, 0, 0, dpr, 0, 0)
-          const occupied = texts.map((text) => text.r)
-          const h = TK.text.tag.size * 1.75
-          for (const { str, x, y, tone, lineColor, alpha } of chartLabels) {
-            if (alpha <= 0) continue
-            const w = tagWidth(str)
-            const [bx, by] = chartLabelPosition(x, y, w, h, W, H, occupied)
-            const edgeX = clamp(x, bx, bx + w)
-            const edgeY = clamp(y, by, by + h)
-            if (Math.hypot(x - edgeX, y - edgeY) >= 8)
-              k.line(x, y, edgeX, edgeY, { stroke: lineColor, width: 2, alpha })
-            k.label(str, bx, by + h / 2, { align: 'left', tone, alpha })
-            occupied.push([bx, by, bx + w, by + h])
+          try {
+            g.setTransform(dpr, 0, 0, dpr, 0, 0)
+            const occupied = texts.map((text) => text.r)
+            const h = TK.text.tag.size * 1.75
+            for (const { str, x, y, tone, lineColor, alpha } of chartLabels) {
+              if (alpha <= 0) continue
+              const w = tagWidth(str)
+              const [bx, by] = chartLabelPosition(x, y, w, h, W, H, occupied)
+              const edgeX = clamp(x, bx, bx + w)
+              const edgeY = clamp(y, by, by + h)
+              if (Math.hypot(x - edgeX, y - edgeY) >= 8)
+                k.line(x, y, edgeX, edgeY, { stroke: lineColor, width: 2, alpha })
+              k.label(str, bx, by + h / 2, { align: 'left', tone, alpha })
+              occupied.push([bx, by, bx + w, by + h])
+            }
+          } finally {
+            g.restore()
           }
-          g.restore()
         }
       } catch (e) {
         const msg = String((e && e.message) || e)

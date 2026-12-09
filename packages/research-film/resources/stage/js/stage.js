@@ -535,6 +535,7 @@
     if (
       event.target instanceof HTMLInputElement ||
       event.target instanceof HTMLButtonElement ||
+      event.target instanceof HTMLSelectElement ||
       event.target instanceof HTMLAnchorElement
     )
       return
