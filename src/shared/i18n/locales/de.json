@@ -8154,7 +8154,7 @@
     "Verifying video…": "Video wird geprüft…",
     "Research video cancelled": "Forschungsvideo abgebrochen",
     "Research video failed": "Forschungsvideo fehlgeschlagen",
-    "Elapsed: {{seconds}} s": "Verstrichen: {{seconds}} s",
+    "Elapsed: {{duration}}": "Verstrichen: {{duration}}",
     "Video export component installation failed. Retry to continue.": "Installation der Videoexport-Komponenten fehlgeschlagen. Zum Fortfahren erneut versuchen.",
     "Video export components required: {{size}} MiB": "Videoexport-Komponenten erforderlich: {{size}} MiB",
     "Install and export": "Installieren und exportieren",

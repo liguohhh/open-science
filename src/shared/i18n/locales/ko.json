@@ -7987,7 +7987,7 @@
     "Verifying video…": "동영상 검증 중…",
     "Research video cancelled": "연구 해설 취소됨",
     "Research video failed": "연구 해설 실패",
-    "Elapsed: {{seconds}} s": "경과 시간: {{seconds}}초",
+    "Elapsed: {{duration}}": "경과 시간: {{duration}}",
     "Video export component installation failed. Retry to continue.": "동영상 내보내기 구성 요소를 설치하지 못했습니다. 계속하려면 다시 시도하세요.",
     "Video export components required: {{size}} MiB": "동영상 내보내기 구성 요소 필요: {{size}} MiB",
     "Install and export": "설치 후 내보내기",

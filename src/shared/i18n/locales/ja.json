@@ -7989,7 +7989,7 @@
     "Verifying video…": "動画を検証中…",
     "Research video cancelled": "研究解説をキャンセルしました",
     "Research video failed": "研究解説に失敗しました",
-    "Elapsed: {{seconds}} s": "経過時間：{{seconds}} 秒",
+    "Elapsed: {{duration}}": "経過時間：{{duration}}",
     "Video export component installation failed. Retry to continue.": "動画書き出しコンポーネントのインストールに失敗しました。再試行してください。",
     "Video export components required: {{size}} MiB": "動画書き出しコンポーネントが必要です：{{size}} MiB",
     "Install and export": "インストールして書き出す",

@@ -49,9 +49,17 @@ export function ResearchVideoProgressLine({
     failed: t('Research video failed')
   }
   const counted = progress.total !== undefined && progress.completed !== undefined
-  const elapsed = t('Elapsed: {{seconds}} s', {
-    seconds: Math.max(0, Math.floor(((progress.endedAt ?? now) - progress.startedAt) / 1000))
-  })
+  const seconds = Math.max(0, Math.floor(((progress.endedAt ?? now) - progress.startedAt) / 1000))
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor(seconds / 60) % 60
+  const duration = [
+    hours ? `${hours}h` : null,
+    seconds >= 60 ? `${minutes}m` : null,
+    `${seconds % 60}s`
+  ]
+    .filter(Boolean)
+    .join(' ')
+  const elapsed = t('Elapsed: {{duration}}', { duration })
 
   if (compact) {
     return (

@@ -775,19 +775,40 @@ it.each(['failed', 'cancelled'] as const)(
     await click('Start generation')
     const startedAt = status.progress!.startedAt
     await act(async () => vi.advanceTimersByTimeAsync(3000))
-    expect(document.body.textContent).toContain('Elapsed: 3 s')
+    expect(document.body.textContent).toContain('Elapsed: 3s')
     status = { filmStep: 2, progress: { phase, startedAt, endedAt: startedAt + 3000 } }
     await act(async () => vi.advanceTimersByTimeAsync(5000))
-    expect(document.body.textContent).toContain('Elapsed: 3 s')
+    expect(document.body.textContent).toContain('Elapsed: 3s')
     expect(document.body.textContent).toContain(
       phase === 'failed' ? 'Research video failed' : 'Research video cancelled'
     )
     expect(document.body.textContent).not.toContain('Writing research film…')
     await act(async () => root.render(<ResearchVideoProgressLine progress={status.progress!} />))
     await act(async () => vi.advanceTimersByTimeAsync(5000))
-    expect(document.body.textContent).toContain('Elapsed: 3 s')
+    expect(document.body.textContent).toContain('Elapsed: 3s')
   }
 )
+
+it.each([
+  [0, '0s'],
+  [60, '1m 0s'],
+  [394, '6m 34s'],
+  [3600, '1h 0m 0s'],
+  [3912, '1h 5m 12s']
+])('formats %s elapsed seconds', async (seconds, duration) => {
+  await act(async () =>
+    root.render(
+      <ResearchVideoProgressLine
+        progress={{
+          phase: 'failed',
+          startedAt: 1000,
+          endedAt: 1000 + seconds * 1000
+        }}
+      />
+    )
+  )
+  expect(document.body.textContent).toContain(`Elapsed: ${duration}`)
+})
 
 it.each([
   [3, 'Repairing film visuals, round 2 of 3…'],

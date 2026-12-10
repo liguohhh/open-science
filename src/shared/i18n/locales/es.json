@@ -8327,7 +8327,7 @@
     "Verifying video…": "Verificando el vídeo…",
     "Research video cancelled": "Vídeo de investigación cancelado",
     "Research video failed": "Error en el vídeo de investigación",
-    "Elapsed: {{seconds}} s": "Tiempo transcurrido: {{seconds}} s",
+    "Elapsed: {{duration}}": "Tiempo transcurrido: {{duration}}",
     "Video export component installation failed. Retry to continue.": "No se pudieron instalar los componentes de exportación de vídeo. Vuelva a intentarlo para continuar.",
     "Video export components required: {{size}} MiB": "Se requieren componentes de exportación de vídeo: {{size}} MiB",
     "Install and export": "Instalar y exportar",

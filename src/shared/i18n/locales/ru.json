@@ -8473,7 +8473,7 @@
     "Verifying video…": "Проверка видео…",
     "Research video cancelled": "Исследовательское видео отменено",
     "Research video failed": "Не удалось создать исследовательское видео",
-    "Elapsed: {{seconds}} s": "Прошло: {{seconds}} с",
+    "Elapsed: {{duration}}": "Прошло: {{duration}}",
     "Video export component installation failed. Retry to continue.": "Не удалось установить компоненты экспорта видео. Повторите попытку, чтобы продолжить.",
     "Video export components required: {{size}} MiB": "Требуются компоненты экспорта видео: {{size}} MiB",
     "Install and export": "Установить и экспортировать",

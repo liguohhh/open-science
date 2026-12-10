@@ -7989,7 +7989,7 @@
     "Verifying video…": "正在驗證影片…",
     "Research video cancelled": "研究講解已取消",
     "Research video failed": "研究講解失敗",
-    "Elapsed: {{seconds}} s": "已用時間：{{seconds}} 秒",
+    "Elapsed: {{duration}}": "已用時間：{{duration}}",
     "Video export component installation failed. Retry to continue.": "影片匯出元件安裝失敗。請重試以繼續。",
     "Video export components required: {{size}} MiB": "需要影片匯出元件：{{size}} MiB",
     "Install and export": "安裝並匯出",
