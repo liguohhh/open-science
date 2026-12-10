@@ -75,41 +75,113 @@ function animationAst(code: string): t.File {
   return ast
 }
 
-function locateChartFailures(
+const nonDrawingKitCalls = new Set([
+  'clamp',
+  'color',
+  'cue',
+  'data',
+  'ease',
+  'font',
+  'image',
+  'lerp',
+  'seg',
+  'shade',
+  'since',
+  'timeline',
+  'tint'
+])
+
+function locateVisualIssues(
   spec: VideoSpec,
   issues: FilmVisualIssue[] | undefined,
   scripts: ReadonlyMap<string, string> | undefined
 ): FilmVisualIssue[] | undefined {
-  if (!scripts) return issues
-  const calls = new Map<string, Set<string>>()
-  const usesChart = (file: string, method: string): boolean => {
-    let methods = calls.get(file)
-    if (!methods) {
-      methods = new Set()
-      const code = scripts.get(file)
-      if (code)
-        t.traverseFast(animationAst('(function(k){' + code + '\n})'), (node) => {
-          const name = kitCall(node)
-          if (name) methods!.add(name)
-        })
-      calls.set(file, methods)
-    }
-    return methods.has(method)
+  if (!scripts || !issues?.length) return issues
+  type Drawing = {
+    methods: Set<string>
+    calls: Set<string>
+    literals: Set<string>
+    hasDrawing: boolean
   }
-  return issues?.map((issue) => {
+  const cache = new Map<string, Drawing>()
+  const inspect = (file: string): Drawing => {
+    const known = cache.get(file)
+    if (known) return known
+    const details = {
+      methods: new Set<string>(),
+      calls: new Set<string>(),
+      literals: new Set<string>(),
+      hasDrawing: false
+    }
+    const code = scripts.get(file)
+    if (code !== undefined)
+      t.traverseFast(animationAst('(function(k){' + code + '\n})'), (node) => {
+        const method = kitCall(node)
+        if (method) {
+          details.methods.add(method)
+          if (!nonDrawingKitCalls.has(method)) details.hasDrawing = true
+        }
+        if (t.isCallExpression(node) || t.isOptionalCallExpression(node)) {
+          if (t.isIdentifier(node.callee)) details.calls.add(node.callee.name)
+          // Raw Canvas, DOM and other member calls make thin-wrapper attribution inconclusive.
+          else if (!method) details.hasDrawing = true
+        }
+        if (t.isStringLiteral(node) || t.isNumericLiteral(node))
+          details.literals.add(String(node.value))
+        if (
+          (t.isMemberExpression(node) || t.isOptionalMemberExpression(node)) &&
+          ['ctx', 'dom', 'APP'].includes(memberName(node) ?? '')
+        )
+          details.hasDrawing = true
+      })
+    cache.set(file, details)
+    return details
+  }
+  const exportedHelpers = new Map<string, Map<string, number>>()
+  return issues.map((issue) => {
+    if (!issue.script) return issue
+    const scene = spec.scenes.find(({ id }) => id === issue.scene)
+    const dependencies = new Set(
+      scene?.panels.flatMap((panel) =>
+        panel.script === issue.script && Array.isArray(panel.use) ? (panel.use as string[]) : []
+      )
+    )
+    if (!dependencies.size) return issue
     const method = /^(?:(?:16x9|9x16): )?Drawing error: k\.(seriesPlot|matrix|intervals): /u.exec(
       issue.message
     )?.[1]
-    if (!issue.renderFailure || !issue.script || !method) return issue
-    const scene = spec.scenes.find(({ id }) => id === issue.scene)
-    const candidates = new Set([
-      issue.script,
-      ...(scene?.panels.flatMap((panel) =>
-        panel.script === issue.script && Array.isArray(panel.use) ? (panel.use as string[]) : []
-      ) ?? [])
-    ])
-    const origins = [...candidates].filter((file) => usesChart(file, method))
-    // Repair the precise shared owner only when a single file calls the failing primitive.
+    if (issue.renderFailure && method) {
+      const origins = [issue.script, ...dependencies].filter((file) =>
+        inspect(file).methods.has(method)
+      )
+      return origins.length === 1 ? { ...issue, script: origins[0] } : issue
+    }
+    if (!issue.textLayout || issue.renderFailure || issue.app || !scripts.has(issue.script))
+      return issue
+
+    const local = inspect(issue.script)
+    // The reviewer prints the actual overlapping labels or the beginning of a clipped label.
+    const labels =
+      /Overlapping labels at [^:]+: "([^"]+)" \/ "([^"]+)"/u.exec(issue.message)?.slice(1) ??
+      /text "([^"]+)" is \d+ px outside/u.exec(issue.message)?.slice(1) ??
+      []
+    const origins = [...dependencies].filter((file) => {
+      const helper = inspect(file)
+      if (!helper.hasDrawing) return false
+      let exports = exportedHelpers.get(file)
+      if (!exports) {
+        exports = helperArity(scripts.get(file))
+        exportedHelpers.set(file, exports)
+      }
+      const called = [...exports.keys()].some((name) => local.calls.has(name))
+      if (!called) return false
+      if (!local.hasDrawing && dependencies.size === 1) return true
+      return (
+        labels.length > 0 &&
+        labels.every((label) => helper.literals.has(label) && !local.literals.has(label))
+      )
+    })
+    // Leave mixed or ambiguous drawing ownership with the scene.
     return origins.length === 1 ? { ...issue, script: origins[0] } : issue
   })
 }
@@ -312,6 +384,11 @@ function animationVisualFeedback(
   }
   return [
     'Fix the listed findings only. Preserve the existing drawing and timing elsewhere. Check both aspect ratios and return concise executable JavaScript only.',
+    ...(findings.filter((issue) => issue.textLayout).length >= 2
+      ? [
+          'When these findings come from a hand-drawn scientific chart, replace its manual axes, separately positioned labels or cell grid with the matching k.seriesPlot, k.matrix or k.intervals call. Use the existing data and give the primitive enough room in both aspect ratios.'
+        ]
+      : []),
     ...distinct.values()
   ].join('\n')
 }
@@ -481,7 +558,7 @@ export async function writeResearchVideoAnimations(
   onRepairFallback?: (file: string, category: string) => void
 ): Promise<void> {
   const { panels, shared, scripts } = researchVideoAnimationPlan(spec)
-  const issues = locateChartFailures(spec, visualIssues, reviewedScripts)
+  const issues = locateVisualIssues(spec, visualIssues, reviewedScripts)
   const total = shared.length + scripts.length
   let completed = 0
   progress?.(completed, total)

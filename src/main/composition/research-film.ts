@@ -263,7 +263,7 @@ export async function composeResearchFilm({
       throw failure
     })
     signal.throwIfAborted()
-    let networkRetries = 0
+    let transientRetries = 0
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted()
       let retryable = false
@@ -292,15 +292,20 @@ export async function composeResearchFilm({
           : correction
             ? 'correction'
             : 'initial'
-      const authoringBudget =
+      const observedBudget =
         target.frameworkId === 'claude-code' && phase !== 'replay' && phase !== 'scene-video'
           ? filmAuthoringBudgets[phase]
           : undefined
-      const emptyOutputRecovery = authoringBudget
+      const emptyOutputRecovery = observedBudget
         ? disableThinking.has(source)
           ? ('disable-thinking' as const)
           : ('observe' as const)
         : undefined
+      const authoringBudget = observedBudget && {
+        ...observedBudget,
+        firstTextTimeoutMs:
+          emptyOutputRecovery === 'disable-thinking' ? 180_000 : observedBudget.firstTextTimeoutMs
+      }
       const fields = {
         ...(emptyOutputRecovery && { emptyOutputRecovery }),
         ...authoringBudget,
@@ -386,8 +391,15 @@ export async function composeResearchFilm({
                   ? 'auth'
                   : (providerFailure?.category ??
                     (status !== undefined && status >= 500 ? 'service' : undefined))
+            const animationFirstTextTimeout =
+              emptyOutputRecovery === 'disable-thinking' &&
+              phase === 'animation' &&
+              fields.animationFile !== undefined &&
+              error instanceof RestrictedInferenceError &&
+              error.code === 'first-text-timeout'
             retryable =
               timedOut ||
+              animationFirstTextTimeout ||
               (!(error instanceof RestrictedInferenceError) &&
                 isTransientFilmNetworkError(error)) ||
               (category !== 'auth' &&
@@ -514,8 +526,8 @@ export async function composeResearchFilm({
         }
         if (fields.phase === 'script-review' && error instanceof ResearchFilmDraftError) return ''
         const used = automaticRetries.get(source) ?? 0
-        if (!retryable || networkRetries >= 1 || used >= 2) throw error
-        networkRetries++
+        if (!retryable || transientRetries >= 1 || used >= 2) throw error
+        transientRetries++
         // Reserve synchronously: parallel animation lanes share one allowance.
         automaticRetries.set(source, used + 1)
         const delayMs = 10_000 + Math.floor(Math.random() * 2_001)

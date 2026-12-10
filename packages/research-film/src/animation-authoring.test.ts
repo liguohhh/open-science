@@ -1,3 +1,4 @@
+import type { VideoScene } from './timeline.js'
 import { researchFilmResources } from './resources.js'
 import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -281,6 +282,76 @@ it('repairs a shared chart where it is called and saves the canonical matrix dis
   expect([...saved.values()]).toContain(canonical)
   expect(await readFile(join(root, helperPath), 'utf8')).toBe(canonical)
   expect(await readFile(join(root, scenePath), 'utf8')).toBe(scene)
+})
+
+it('repairs shared layout for thin callers and matching labels while retaining local drawing ownership', async () => {
+  const root = await directory()
+  const helper = 'anims/satellite.js'
+  const makeScene = (id: string): VideoScene => ({
+    id,
+    msg: 0,
+    lines: [{ caption: 'Measured evidence.' }],
+    panels: [{ type: 'animation', script: `anims/${id}.js`, use: [helper] }]
+  })
+  const spec = { scenes: [makeScene('setup'), makeScene('method'), makeScene('result')] }
+  const previous = 'function satellite(k) { k.text("FN", 10, 12); k.text(11, 10, 12); }'
+  const wrapper = 'const p = k.seg(0, 1); satellite(k, p);'
+  const mixed = 'k.text("Local label", 15, 12); satellite(k);'
+  const reviewed = new Map([
+    [helper, previous],
+    ['anims/setup.js', wrapper],
+    ['anims/method.js', mixed],
+    ['anims/result.js', mixed]
+  ])
+  const writer = vi
+    .fn<NonNullable<Parameters<typeof writeResearchVideoAnimations>[2]>>()
+    .mockImplementation(async (input) =>
+      input.shared
+        ? 'function satellite(k) { k.matrix({x:0,y:0,w:200,h:100}, {rows:["FN"],cols:["Result"],values:[[11]]}); }'
+        : 'satellite(k);'
+    )
+  const saved = new Map<string, string>()
+  await writeResearchVideoAnimations(
+    spec,
+    root,
+    writer,
+    new AbortController().signal,
+    {
+      read: async (key) => saved.get(key),
+      save: async (key, value) => {
+        saved.set(key, value)
+      }
+    },
+    undefined,
+    [
+      {
+        scene: 'setup',
+        script: 'anims/setup.js',
+        textLayout: true,
+        message: 'rect is 8 px outside the canvas'
+      },
+      {
+        scene: 'method',
+        script: 'anims/method.js',
+        textLayout: true,
+        message: '9x16: Overlapping labels at 0.65s into the scene: "FN" / "11".'
+      },
+      {
+        scene: 'result',
+        script: 'anims/result.js',
+        textLayout: true,
+        message: 'text "Local label" is 8 px outside the canvas'
+      }
+    ],
+    reviewed
+  )
+  expect(writer.mock.calls.map(([input]) => input.path)).toEqual([helper, 'anims/result.js'])
+  expect(writer.mock.calls[0][2]).toMatchObject({ draft: previous })
+  expect(writer.mock.calls[0][2]?.error).toContain('Scene setup')
+  expect(writer.mock.calls[0][2]?.error).toContain('Scene method')
+  expect(writer.mock.calls[0][2]?.error).toContain('k.matrix')
+  expect(writer.mock.calls[0][2]?.error).not.toContain('Local label')
+  expect(await readFile(join(root, 'anims/setup.js'), 'utf8')).toBe(wrapper)
 })
 
 it('requires executable Session App usage when the screenplay includes the module', async () => {

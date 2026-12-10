@@ -751,3 +751,47 @@ it.each(['scene', 'helper', 'file-citation'])(
     expect(JSON.stringify(infer.mock.calls[0][2])).not.toContain('anims/unrelated.js')
   }
 )
+
+it('requires chart primitives for evidence cited across a shared helper’s scenes', async () => {
+  const infer = vi.fn<Parameters<typeof createResearchFilmAuthor>[0]>().mockResolvedValue('drawing')
+  const author = createResearchFilmAuthor(infer)
+  const helper = 'anims/common.js'
+  const panel = { type: 'animation', script: 'anims/measurement.js', use: [helper] }
+  const scope = {
+    ...source,
+    messages: [
+      { ...source.messages[0], i: 0, md: 'Confusion matrix with measured counts.' },
+      { ...source.messages[0], i: 1, id: 'result', md: 'Two plotted trends with error bars.' },
+      {
+        ...source.messages[0],
+        i: 2,
+        id: 'range',
+        artifactIds: ['range-evidence'],
+        md: 'Estimate and confidence interval.'
+      }
+    ]
+  }
+  const scenes = [
+    { ...spec.scenes[0], panels: [panel] },
+    { ...spec.scenes[0], id: 'result', msg: 1, cite: ['range-evidence'], panels: [panel] }
+  ]
+  await author.writeAnimation!(
+    scope,
+    { path: helper, shared: true, spec: { scenes }, sharedFiles: {} },
+    new AbortController().signal
+  )
+  expect(infer).toHaveBeenCalledWith(
+    scope,
+    expect.stringContaining('required whenever you draw the corresponding chart'),
+    expect.objectContaining({
+      source: expect.objectContaining({ messages: scope.messages }),
+      spec: expect.objectContaining({ scenes }),
+      kitExamples: expect.arrayContaining([
+        expect.stringContaining('Use k.matrix'),
+        expect.stringContaining('Use k.seriesPlot'),
+        expect.stringContaining('Use k.intervals')
+      ])
+    }),
+    expect.anything()
+  )
+})

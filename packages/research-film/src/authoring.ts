@@ -248,18 +248,18 @@ export function createResearchFilmAuthor(
           )
         )
       )
+      const relatedMessages = source.messages.filter(
+        (message) =>
+          references.has(message.i) ||
+          references.has(message.id) ||
+          message.artifactIds.some((id) => references.has(id))
+      )
       const kitExamples: string[] = []
       const sceneText = JSON.stringify(scenes)
-      const chartEvidence =
-        sceneText +
-        ' ' +
-        source.messages
-          .filter((message) => references.has(message.i) || references.has(message.id))
-          .map((message) => message.md)
-          .join(' ')
+      const chartEvidence = sceneText + ' ' + relatedMessages.map((message) => message.md).join(' ')
       if (/matrix|confusion|heat[ -]?map|矩阵|熱圖|热图/iu.test(chartEvidence))
         kitExamples.push(
-          'Use k.matrix(box, { rows, cols, values, display, focus: [[row, column]] }, { p, tone: "blue" }) for a real confusion matrix or heat map. Pass the supplied rectangular data in row order. Omit display to show the raw numbers. Use a matching string[][] only for explicit cell labels. Focus uses zero-based indices.'
+          'Use k.matrix(box, { rows, cols, values, display, focus: [[row, column]] }, { p, tone: "blue" }) for every confusion matrix or heat map you draw. Do not lay out the grid or the cell values by hand. Pass the supplied rectangular data in row order. Omit display to show the raw numbers. Use a matching string[][] only for explicit cell labels. Focus uses zero-based indices.'
         )
       if (
         /\b(trend|threshold|trajectory|series|time course|error bars?)\b|趋势|阈值|趨勢|閾值|误差棒/iu.test(
@@ -267,7 +267,7 @@ export function createResearchFilmAuthor(
         )
       )
         kitExamples.push(
-          'Use k.seriesPlot(box, { x, series: [{ label, y, lo, hi, tone }], refs: [{ y, label }], marks: [{ series: 0, index: 0, label }] }, { p, xLabel, yLabel }). Match every series and any optional bounds to x. Use only observed points and supplied intervals.'
+          'Use k.seriesPlot(box, { x, series: [{ label, y, lo, hi, tone }], refs: [{ y, label }], marks: [{ series: 0, index: 0, label }] }, { p, xLabel, yLabel }). Use this for multi-series trends and error bars. Let the primitive lay out axes, ticks and annotations. Match every series and any optional bounds to x. Use only observed points and supplied intervals.'
         )
       if (
         /confidence interval|credible interval|forest plot|\b(mean|bounds|intervals?)\b|置信区间|可信区间|区间估计|信賴區間/iu.test(
@@ -275,11 +275,11 @@ export function createResearchFilmAuthor(
         )
       )
         kitExamples.push(
-          'Use k.intervals(box, [{ label, mean, lo, hi, display, tone }], { p, ref: { value, label }, unit }). The reference and unit are optional. Use the reported estimate and uncertainty bounds.'
+          'Use k.intervals(box, [{ label, mean, lo, hi, display, tone }], { p, ref: { value, label }, unit }). Use this for any plotted comparison of estimates with intervals. Let it place the row labels, estimates and bounds. The reference and unit are optional. Use the reported estimate and uncertainty bounds.'
         )
       if (input.shared)
         kitExamples.push(
-          'Define reusable geometry in a function such as drawSubject(k, bounds, state). The calling scene supplies the position, size and state.'
+          'Define reusable geometry in a function such as drawSubject(k, bounds, state). The calling scene supplies the position, size and state. Put the required chart primitive in this helper when it owns the chart; have dependent scenes call it instead of duplicating the chart.'
         )
       else
         kitExamples.push(
@@ -318,13 +318,7 @@ export function createResearchFilmAuthor(
           kitExamples,
           source: {
             ...source,
-            messages: source.messages.filter(
-              (message) =>
-                unresolvedCitation ||
-                references.has(message.i) ||
-                references.has(message.id) ||
-                message.artifactIds.some((id) => references.has(id))
-            )
+            messages: unresolvedCitation ? source.messages : relatedMessages
           },
           ...input,
           spec: { ...input.spec, scenes },

@@ -220,11 +220,18 @@ it.each(outcomes)(
           })
         })
       if (outcome === 'recovered')
-        mocks.run.mockResolvedValueOnce({
-          ...result,
-          text: 'function draw(',
-          stopReason: 'max_tokens'
-        })
+        mocks.run
+          .mockRejectedValueOnce(
+            new RestrictedInferenceError('first-text-timeout', 'No text', {
+              ...result.usage,
+              cacheTokens: 0
+            })
+          )
+          .mockResolvedValueOnce({
+            ...result,
+            text: 'function draw(',
+            stopReason: 'max_tokens'
+          })
       mocks.run.mockResolvedValue({ ...result, text: '', stopReason: 'refusal' })
     }
     mocks.shutdown.mockImplementation(async () => {
@@ -557,7 +564,7 @@ it.each(outcomes)(
         expect(status.result).toBeUndefined()
         const calls =
           outcome === 'recovered'
-            ? 6
+            ? 7
             : ['max_tokens', 'max_turn_requests', 'empty'].includes(outcome)
               ? 2
               : 1
@@ -591,11 +598,12 @@ it.each(outcomes)(
             ])
           ).toEqual([
             ['low', 16384, 120000],
-            ['low', 16384, 120000],
-            ['low', 16384, 120000],
-            ['low', 4096, 90000],
-            ['low', 8192, 90000],
-            ['low', 8192, 90000]
+            ['low', 16384, 180000],
+            ['low', 16384, 180000],
+            ['low', 4096, 180000],
+            ['low', 8192, 180000],
+            ['low', 8192, 180000],
+            ['low', 8192, 180000]
           ])
           const [first, retry, screenplayCorrection] = mocks.run.mock.calls.map(
             ([call]) => call.prompt
@@ -608,7 +616,9 @@ it.each(outcomes)(
               .slice(1)
               .every(([call]) => call.emptyOutputRecovery === 'disable-thinking')
           ).toBe(true)
-          const animationCorrection = JSON.parse(mocks.run.mock.calls[5][0].prompt)
+          expect(mocks.run.mock.calls[5][0].prompt).toBe(mocks.run.mock.calls[4][0].prompt)
+          expect(mocks.delay).toHaveBeenCalledOnce()
+          const animationCorrection = JSON.parse(mocks.run.mock.calls[6][0].prompt)
           expect(animationCorrection).toMatchObject({
             path: 'anims/hook.js',
             correction: { draft: '' }
@@ -660,6 +670,7 @@ it.each([
   'provider-interrupted',
   'deadline',
   'local-limit',
+  'animation-first-text-limit',
   'shared-limit',
   'cancel-wait',
   'permanent'
@@ -682,7 +693,11 @@ it.each([
       author = options
       return createOwner(options)
     })
-  const target = { frameworkId: 'pi', providerId: 'test', model: { kind: 'required', id: 'test' } }
+  const target = {
+    frameworkId: scenario === 'animation-first-text-limit' ? 'claude-code' : 'pi',
+    providerId: 'test',
+    model: { kind: 'required', id: 'test' }
+  }
   const capture = vi.fn(async () => target)
   const usage = { inputTokens: 10, outputTokens: 20, cacheTokens: 0 }
   const recordUsage = vi.fn()
@@ -738,6 +753,33 @@ it.each([
       expect.objectContaining({ requireConfirmedCleanup: true, allowCodeBuddySubscription: true })
     )
     mocks.run.mockResolvedValue(response)
+    if (scenario === 'animation-first-text-limit') {
+      mocks.run.mockRejectedValue(
+        new RestrictedInferenceError('first-text-timeout', 'No text', usage)
+      )
+      await expect(
+        author.writeAnimation!(
+          source,
+          {
+            path: 'anims/result.js',
+            shared: false,
+            spec: { scenes: [] },
+            sharedFiles: {}
+          },
+          controller.signal
+        )
+      ).rejects.toThrow('no research film content')
+      expect(
+        mocks.run.mock.calls.map(([call]) => [call.emptyOutputRecovery, call.firstTextTimeoutMs])
+      ).toEqual([
+        ['observe', 90_000],
+        ['disable-thinking', 180_000],
+        ['disable-thinking', 180_000]
+      ])
+      expect(new Set(mocks.run.mock.calls.map(([call]) => call.prompt)).size).toBe(1)
+      expect(mocks.delay).toHaveBeenCalledOnce()
+      return
+    }
     if (scenario === 'provider-cancelled')
       mocks.run.mockResolvedValueOnce({ ...response, text: '', stopReason: 'cancelled' })
     else if (scenario === 'provider-interrupted')
