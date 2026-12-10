@@ -645,10 +645,14 @@
     gap = clamp(gap, 0, length / specs.length)
     const available = length - gap * (specs.length - 1)
     const slots = specs.map((spec) => {
-      if (typeof spec === 'number') return { size: spec, weight: 0 }
+      if (typeof spec === 'number')
+        return spec > 0 && spec <= 10 ? { size: 0, weight: spec } : { size: spec, weight: 0 }
       if (typeof spec === 'string') {
-        const match = /^(\d+(?:\.\d+)?)fr$/u.exec(spec)
-        return { size: 0, weight: match ? Number(match[1]) : NaN }
+        const match = /^(\d+(?:\.\d+)?)(fr|%)$/u.exec(spec)
+        const amount = match ? Number(match[1]) : NaN
+        return match?.[2] === '%'
+          ? { size: available * (amount / 100), weight: 0 }
+          : { size: 0, weight: amount }
       }
       return spec.fixed == null
         ? { size: spec.min ?? 0, weight: spec.weight ?? 1 }
@@ -1464,12 +1468,17 @@
         },
         metricRow(box, items, o = {}) {
           if (!validBox(box) || !items.length) return
+          const column =
+            o.dir === 'col' || (o.dir === 'auto' && box.h > box.w * 1.15 && items.length > 1)
           const slots = flow(
             box,
             items.map(() => '1fr'),
             {
-              dir: 'row',
-              gap: Math.min(o.gap ?? 16, box.w / (items.length * 3))
+              dir: column ? 'col' : 'row',
+              gap: Math.min(
+                o.gap ?? (column ? 14 : 16),
+                (column ? box.h : box.w) / (items.length * 3)
+              )
             }
           )
           const width = Math.min(...slots.map(({ w }) => w))
@@ -1477,8 +1486,9 @@
           const labels = items.map(({ label }) => label)
           const align = o.align ?? 'center'
           const factor = alignment(align, 'left', 'right')
-          const gap = Math.min(4, box.h * 0.06)
-          const height = box.h - gap
+          const slotHeight = Math.min(...slots.map(({ h }) => h))
+          const gap = Math.min(4, slotHeight * 0.06)
+          const height = slotHeight - gap
           const style = height >= TK.text.value.line + TK.text.label.line ? 'value' : 'valueSm'
           const valueSize = fitPlotSize(k, values, style, width, height)
           const labelSize = fitPlotSize(k, labels, 'label', width, height)
@@ -1488,9 +1498,9 @@
           )
           const valueHeight = plotLineHeight(style, valueSize * scale)
           const labelHeight = plotLineHeight('label', labelSize * scale)
-          const y = box.y + (height - valueHeight - labelHeight) / 2
           const alpha = (o.alpha ?? 1) * clamp(o.p ?? 1)
-          slots.forEach(({ x, w }, i) => {
+          slots.forEach(({ x, y: top, w, h }, i) => {
+            const y = top + (h - gap - valueHeight - labelHeight) / 2
             const left = x + w * factor
             txt(values[i], left, y, style, {
               size: valueSize * scale,

@@ -230,6 +230,59 @@ describe('animation layout and paint', () => {
     expect(errors).toEqual([])
   })
 
+  it.each([
+    [
+      [1, 1],
+      [100, 100]
+    ],
+    [
+      [1.05, 1.2],
+      [(200 * 1.05) / 2.25, (200 * 1.2) / 2.25]
+    ],
+    [
+      [48, '1fr'],
+      [48, 152]
+    ],
+    [
+      ['40%', '1fr'],
+      [80, 120]
+    ],
+    [
+      [{ fixed: 1 }, 0, '1fr'],
+      [1, 0, 199]
+    ]
+  ])('sizes layout slots for %j', (specs, widths) => {
+    const { errors } = animation(`
+      const slots = k.flow({x:10,y:20,w:210,h:50}, ${JSON.stringify(specs)},
+        {dir:'row',gap:10/Math.max(1,${specs.length}-1)});
+      const widths = ${JSON.stringify(widths)};
+      if(slots.some((slot,i)=>Math.abs(slot.w-widths[i])>0.0001))
+        throw Error(JSON.stringify(slots));
+    `)
+    expect(errors).toEqual([])
+  })
+
+  it.each(['col', 'auto'])('stacks metrics in %s layout without overlap', (dir) => {
+    const box = { x: 20, y: 20, w: 145, h: 250 }
+    const { canvas, errors, freeText } = animation(
+      `
+      k.metricRow(box, [
+        {value:'25.0%', label:'Prevalence'},
+        {value:'56.1%', label:'Lower threshold'},
+        {value:'76.5%', label:'Higher threshold'}
+      ], {dir:${JSON.stringify(dir)}})
+    `,
+      box
+    )
+    expect(errors).toEqual([])
+    expect(freeText).toEqual([])
+    expect(canvas.texts).toHaveLength(6)
+    expectTextInside(canvas, box)
+    expect(canvas.texts.every((text, i, all) => i === 0 || text.top >= all[i - 1].bottom)).toBe(
+      true
+    )
+  })
+
   it('positions a fitted drawing and clips it to its local content bounds', () => {
     const { canvas, errors } = animation(`
       k.fitIn(box, 50, 50, child => child.rect(0, 0, 50, 50), {align:'right'})

@@ -236,9 +236,9 @@ The three research charts accept a box in panel coordinates. Use the inner box r
 **Grouping and effects:**
 
 - `k.tint(name, amount)` mixes toward white and stays opaque, including at zero. Use `fill: null` for hollow shapes and `k.alpha(name, opacity)` for a translucent palette color.
-- `k.flow(box, [48, '2fr', { min: 24, weight: 1 }], { dir: 'col', gap: 16, pad: 0 })` divides a box into fixed and flexible regions. `dir: 'auto'` chooses rows for wide boxes and columns for tall boxes.
+- `k.flow(box, [48, '2fr', { min: 24, weight: 1 }], { dir: 'col', gap: 16, pad: 0 })` divides a box into fixed and flexible regions. Positive numbers up to 10 are weights, numbers above 10 are pixels, and percentages such as `'40%'` use the space remaining after gaps. Use `{ fixed: n }` for small pixel slots. `dir: 'auto'` chooses rows for wide boxes and columns for tall boxes.
 - `k.fitIn(box, w, h, k => drawSubject(k), { pad: 8 })` scales and clips a drawing in its local `0..w` by `0..h` coordinates. Use `align` and `valign` to place it within the box.
-- `k.metricRow(box, [{ value, label, tone }], { p })` fits evenly spaced readouts. `k.textBox(box, text, { style, align, valign, color, alpha })` wraps text and returns its occupied height.
+- `k.metricRow(box, [{ value, label, tone }], { dir: 'row', p })` fits evenly spaced readouts. Use `dir: 'col'` to stack them or `'auto'` to stack them in tall boxes. `k.textBox(box, text, { style, align, valign, color, alpha })` wraps text and returns its occupied height.
 
 - `k.group({ x, y, scale, rotate, alpha }, () => { ... })` moves, scales, rotates (radians) or fades everything drawn inside. Draw a subject once around (0,0), then place it with a group.
 - `k.camera({ x, y, zoom, to }, () => { ... })` frames the drawing: (x, y) comes to the canvas centre (or to `to: [x, y]`) at `zoom`. Content outside its bounds is intentionally cropped. Rules in section 5, Camera.
