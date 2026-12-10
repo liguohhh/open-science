@@ -267,7 +267,7 @@ export function createResearchFilmAuthor(
         )
       )
         kitExamples.push(
-          'Use k.seriesPlot(box, { x, series: [{ label, y, lo, hi, tone }], refs: [{ y, label }], marks: [{ series: 0, index: 0, label }] }, { p, xLabel, yLabel }). Use this for multi-series trends and error bars. Let the primitive lay out axes, ticks and annotations. Match every series and any optional bounds to x. Use only observed points and supplied intervals.'
+          'Use k.seriesPlot(box, { x, series: [{ label, y, lo, hi, tone }], refs: [{ y, label }], marks: [{ series: 0, index: 0, label }] }, { p, xLabel, yLabel }). Use this for multi-series trends and error bars. Pass ordered numeric x values or category strings in display order. Match every series and any optional bounds to x. Let the primitive lay out axes, ticks and annotations. Use only observed points and supplied intervals.'
         )
       if (
         /confidence interval|credible interval|forest plot|\b(mean|bounds|intervals?)\b|置信区间|可信区间|区间估计|信賴區間/iu.test(

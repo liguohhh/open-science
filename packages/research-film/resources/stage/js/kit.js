@@ -113,15 +113,23 @@
   const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x))
   const contains = ([left, top, right, bottom], x, y) =>
     x >= left && x <= right && y >= top && y <= bottom
-  function chartLabelPosition(label, w, h, W, H, occupied, cards, occ) {
+  function chartLabelRegion(label, W, H, cards) {
     const { x, y, bounds } = label
-    const gap = 8
     const owner = cards.findLast((card) => contains(card, x, y))
     const regions = [[0, 0, W, H], ...(owner ? [owner] : []), ...(bounds ? [bounds] : [])]
-    const l = Math.max(...regions.map((r) => r[0])) + gap
-    const t = Math.max(...regions.map((r) => r[1])) + gap
-    const r = Math.min(...regions.map((r) => r[2])) - gap - w
-    const b = Math.min(...regions.map((r) => r[3])) - gap - h
+    return [
+      Math.max(...regions.map((r) => r[0])),
+      Math.max(...regions.map((r) => r[1])),
+      Math.min(...regions.map((r) => r[2])),
+      Math.min(...regions.map((r) => r[3]))
+    ]
+  }
+  function chartLabelPosition({ x, y }, w, h, { W, H, region, gap }, occupied, occ) {
+    const [left, top, right, bottom] = region
+    const l = left + gap
+    const t = top + gap
+    const r = right - gap - w
+    const b = bottom - gap - h
     if (r < l || b < t)
       return [
         clamp(x - w, gap, Math.max(gap, W - w - gap)),
@@ -151,6 +159,7 @@
     }
     for (const xx of [x - w - gap, x + gap, x - w / 2])
       for (const yy of [y - h / 2, y - h - gap, y + gap]) consider(xx, yy)
+    for (const xx of [l, r]) for (const yy of [t, b]) consider(xx, yy)
     for (let row = t; row <= b; row += h / 2 + gap)
       for (let col = l; col <= r; col += Math.max(24, w / 2)) consider(col, row)
     return best
@@ -501,29 +510,57 @@
   const plotTones = ['blue', 'gold', 'good', 'steel']
   const tickText = (value) => String(Number(value.toPrecision(6)))
   const finiteValues = (values, length) =>
-    Array.isArray(values) && values.length === length && values.every(Number.isFinite)
-  function plotScale(values, start, end) {
-    const min = Math.min(...values)
-    const max = Math.max(...values)
-    return (v) => (min === max ? (start + end) / 2 : lerp(start, end, (v - min) / (max - min)))
+    Array.isArray(values) &&
+    values.length === length &&
+    !values.includes(undefined) &&
+    values.every(Number.isFinite)
+  function plotRange(columns) {
+    let min = Infinity
+    let max = -Infinity
+    for (const column of columns)
+      for (const value of column) {
+        min = Math.min(min, value)
+        max = Math.max(max, value)
+      }
+    return [min, max]
   }
 
-  function textWidth(k, text, style) {
+  function plotScale([min, max], start, end) {
+    if (min === max) return () => lerp(start, end, 0.5)
+    const span = max - min
+    if (Number.isFinite(span)) return (v) => lerp(start, end, (v - min) / span)
+    // A range spanning large finite values of opposite signs can overflow.
+    return (v) => lerp(start, end, (v / 2 - min / 2) / (max / 2 - min / 2))
+  }
+
+  const textTracking = (token, size) => token.tracking * Math.min(1, size / token.size)
+  const plotLineHeight = (style, size) => (TK.text[style].line / TK.text[style].size) * size
+
+  function textWidth(k, text, style, size = TK.text[style].size) {
     const g = k.ctx
     const token = TK.text[style]
     g.save()
     try {
-      g.font = k.font(style)
-      g.letterSpacing = token.tracking + 'px'
+      g.font = `${token.weight} ${size}px ${FONT[token.font] || FONT.sans}`
+      g.letterSpacing = `${textTracking(token, size)}px`
       return g.measureText(token.upper ? String(text).toUpperCase() : text).width
     } finally {
       g.restore()
     }
   }
 
-  function plotLabel(k, text, width, style = 'label') {
-    if (width <= 0) throw new Error('Give the chart more width for its labels.')
+  const maxTextWidth = (k, strings, style, size) =>
+    strings.reduce((max, text) => Math.max(max, textWidth(k, text, style, size)), 0)
+
+  function fitPlotSize(k, strings, style, width, height, limit = TK.text[style].size) {
+    const size = Math.min(limit, height / plotLineHeight(style, 1))
+    const measured = maxTextWidth(k, strings, style, size)
+    return measured > width ? size * (width / measured) : size
+  }
+
+  function plotLabel(k, text, width, style = 'label', { size = TK.text[style].size } = {}) {
     const lines = []
+    const fits = (str) => textWidth(k, str, style, size) <= width
     let line = ''
     const push = () => {
       if (line) lines.push(line)
@@ -531,20 +568,17 @@
     }
     for (const word of String(text).trim().split(/\s+/u)) {
       const candidate = line ? line + ' ' + word : word
-      if (textWidth(k, candidate, style) <= width) {
+      if (fits(candidate)) {
         line = candidate
         continue
       }
       push()
-      if (textWidth(k, word, style) <= width) {
+      if (fits(word)) {
         line = word
         continue
       }
       for (const char of word) {
-        if (textWidth(k, line + char, style) > width) {
-          if (!line) throw new Error('Give the chart more width for its labels.')
-          push()
-        }
+        if (line && !fits(line + char)) push()
         line += char
       }
     }
@@ -552,115 +586,237 @@
     return lines
   }
 
-  function drawPlotLabel(k, lines, x, y, options = {}) {
-    const style = options.style ?? 'label'
+  function plotLabelLayout(k, lines, style, size) {
+    return {
+      lines,
+      style,
+      size,
+      width: maxTextWidth(k, lines, style, size),
+      height: lines.length * plotLineHeight(style, size)
+    }
+  }
+
+  function fitPlotLabel(k, text, width, height, style = 'label') {
+    const layout = (size) =>
+      plotLabelLayout(k, plotLabel(k, text, width, style, { size }), style, size)
+    const preferred = layout(TK.text[style].size)
+    if (preferred.width <= width && preferred.height <= height) return preferred
+    const min = Math.min(preferred.size, TK.minTextSize)
+    const compact = layout(min)
+    if (compact.width <= width && compact.height <= height) return compact
+    const wrappedSize = fitPlotSize(
+      k,
+      compact.lines,
+      style,
+      width,
+      height / compact.lines.length,
+      min
+    )
+    const singleSize = fitPlotSize(k, [text], style, width, height, min)
+    // Reflow once at the fitted size so fitting a long word does not keep its old hard breaks.
+    const fitted = layout(Math.max(wrappedSize, singleSize))
+    const scale = Math.min(1, width / fitted.width, height / fitted.height)
+    return scale < 1 ? plotLabelLayout(k, fitted.lines, style, fitted.size * scale) : fitted
+  }
+
+  function drawPlotLabel(txt, { lines, style, size }, x, y, options = {}) {
     lines.forEach((line, i) =>
-      k.text(line, x, y + i * TK.text[style].line, { ...options, style, baseline: 'top' })
+      txt(line, x, y + i * plotLineHeight(style, size), style, {
+        ...options,
+        size,
+        baseline: 'top'
+      })
     )
   }
 
-  function drawChart(name, draw) {
+  function drawChart(name, box, draw) {
     try {
+      if (![box.x, box.y, box.w, box.h].every(Number.isFinite) || box.w <= 0 || box.h <= 0)
+        throw new Error('Supply a finite chart box with positive width and height.')
       draw()
     } catch (error) {
       throw new Error(`k.${name}: ${error.message}`, { cause: error })
     }
   }
 
-  function seriesPlot(k, box, spec, o) {
+  function plotLegend(k, series, width, height) {
+    const layout = (size) => {
+      const inset = Math.min(size * 1.18, width * 0.18)
+      const gap = size * 0.36
+      let x = 0
+      let y = 0
+      let rowHeight = 0
+      const entries = series.map((entry, i) => {
+        const color = entry.tone ?? plotTones[i % plotTones.length]
+        const lines = plotLabel(k, entry.label, width - inset, 'label', { size })
+        const fontSize = fitPlotSize(k, lines, 'label', width - inset, Infinity, size)
+        const label = plotLabelLayout(k, lines, 'label', fontSize)
+        const itemWidth = inset + label.width
+        if (x > 0 && x + itemWidth > width) {
+          x = 0
+          y += rowHeight + gap
+          rowHeight = 0
+        }
+        const item = { label, x, y, color }
+        x += itemWidth + size * 0.9
+        rowHeight = Math.max(rowHeight, label.height, plotLineHeight('label', size))
+        return item
+      })
+      return { entries, inset, height: y + rowHeight }
+    }
+    const preferred = layout(TK.text.label.size)
+    if (preferred.height <= height) return { ...preferred, scale: 1 }
+    const compact = layout(TK.minTextSize)
+    return { ...compact, scale: Math.min(1, height / compact.height) }
+  }
+
+  function seriesPlot(k, txt, box, spec, o) {
     const { x, series, refs = [], marks = [] } = spec
+    const numeric = Array.isArray(x) && finiteValues(x, x.length)
+    const categorical =
+      Array.isArray(x) &&
+      !x.includes(undefined) &&
+      x.every((value) => typeof value === 'string' && value.trim())
     if (
       !x?.length ||
-      !finiteValues(x, x.length) ||
-      x.some((v, i) => i > 0 && v < x[i - 1]) ||
-      !series?.length ||
+      (!numeric && !categorical) ||
+      (numeric && x.some((v, i) => i > 0 && v < x[i - 1])) ||
+      !Array.isArray(series) ||
+      !series.length ||
+      series.includes(undefined) ||
       series.some(
         ({ y, lo, hi }) =>
           !finiteValues(y, x.length) ||
-          (lo && !finiteValues(lo, x.length)) ||
-          (hi && !finiteValues(hi, x.length)) ||
-          y.some((v, i) => (lo?.[i] ?? v) > (hi?.[i] ?? v))
+          (lo !== undefined && !finiteValues(lo, x.length)) ||
+          (hi !== undefined && !finiteValues(hi, x.length)) ||
+          y.some((v, i) => (lo?.[i] ?? v) > v || (hi?.[i] ?? v) < v)
       ) ||
+      !Array.isArray(refs) ||
+      refs.includes(undefined) ||
       refs.some(({ y }) => !Number.isFinite(y))
     )
       throw new Error(
-        'Use ordered finite x values, matching series and ordered uncertainty bounds.'
+        'Use ordered finite x values or nonempty categories, matching series and uncertainty bounds that contain each estimate.'
       )
-    let legendX = box.x
-    let legendY = 0
-    let rowHeight = 28
-    const legend = series.map((entry, i) => {
-      const color = entry.tone ?? plotTones[i % plotTones.length]
-      const lines = plotLabel(k, entry.label, box.w - 30)
-      const width = 30 + Math.max(0, ...lines.map((line) => textWidth(k, line, 'label')))
-      if (legendX + width > box.x + box.w) {
-        legendX = box.x
-        legendY += rowHeight + 8
-        rowHeight = 28
+    if (
+      !Array.isArray(marks) ||
+      marks.includes(undefined) ||
+      marks.some(
+        ({ index, series: si }) =>
+          !Number.isInteger(index) || !Number.isInteger(si) || !series[si] || x[index] === undefined
+      )
+    )
+      throw new Error('A seriesPlot mark must identify an existing series and point.')
+    if (box.w < 40 || box.h < 40)
+      throw new Error('Give seriesPlot a box at least 40 pixels wide and high.')
+
+    const pad = Math.min(8, box.w * 0.06, box.h * 0.06)
+    const x0 = box.x + pad
+    const y0 = box.y + pad
+    const width = box.w - 2 * pad
+    const height = box.h - 2 * pad
+    const gap = Math.min(8, width / 24, height / 24)
+    const legend = plotLegend(k, series, width, height * 0.32)
+    const legendTop = y0 + height - legend.height * legend.scale
+    const titleHeight = Math.min(
+      height * 0.17,
+      Math.max(height * 0.11, plotLineHeight('label', TK.minTextSize))
+    )
+    const yTitle = fitPlotLabel(k, o.yLabel ?? '', width, titleHeight)
+    const xTitle = fitPlotLabel(k, o.xLabel ?? '', width, titleHeight)
+    const axesTop = y0 + yTitle.height + (yTitle.height ? gap : 0)
+    const xTitleTop = legendTop - gap - xTitle.height
+    const axesBottom = xTitleTop - (xTitle.height ? gap : 0)
+    const axesHeight = axesBottom - axesTop
+    const [minY, maxY] = plotRange([
+      ...series.flatMap(({ y, lo = [], hi = [] }) => [y, lo, hi]),
+      refs.map(({ y }) => y)
+    ])
+    const minTickLine = plotLineHeight('dataSm', TK.minTextSize)
+    const xTickBudget = Math.min(axesHeight * 0.34, Math.max(axesHeight * 0.22, minTickLine))
+    const xTickCount =
+      numeric && x[0] === x.at(-1)
+        ? 1
+        : Math.min(x.length, clamp(Math.floor(width / 120) + 1, 2, k.tall ? 4 : 6))
+    const xTickWidth = width * (numeric ? 0.23 : Math.min(0.32, 0.7 / xTickCount))
+    const xTickStyle = numeric ? 'dataSm' : 'label'
+    const xTicks = Array.from({ length: xTickCount }, (_, i) => {
+      const index = Math.round((i * (x.length - 1)) / (xTickCount - 1 || 1))
+      const text = numeric ? tickText(x[index]) : x[index]
+      return {
+        index,
+        label: fitPlotLabel(k, text, xTickWidth, xTickBudget, xTickStyle)
       }
-      const item = { lines, x: legendX, y: legendY, color }
-      legendX += width + 20
-      rowHeight = Math.max(rowHeight, lines.length * TK.text.label.line)
-      return item
     })
-    const legendTop = box.y + box.h - legendY - rowHeight
-    const yTitle = o.yLabel ? plotLabel(k, o.yLabel, box.w) : []
-    const xTitle = o.xLabel ? plotLabel(k, o.xLabel, box.w) : []
-    const base = legendTop - 14 - 28 - xTitle.length * TK.text.label.line
-    const top = box.y + 18 + yTitle.length * TK.text.label.line
-    const values = series.flatMap(({ y, lo, hi }) => [...y, ...(lo ?? []), ...(hi ?? [])])
-    for (const ref of refs) values.push(ref.y)
-    const maxY = Math.max(...values)
-    const minY = Math.min(...values)
-    const tickCount = Math.max(2, Math.min(k.tall ? 4 : 5, Math.floor((base - top) / 38) + 1))
+    const xTickHeight = Math.max(...xTicks.map(({ label }) => label.height))
+    const xTickPad = numeric ? Math.max(...xTicks.map(({ label }) => label.width)) / 2 : 0
+    const yTickSpace = axesHeight - xTickHeight - gap
+    const tickCount = clamp(Math.floor(yTickSpace / minTickLine), 2, k.tall ? 4 : 5)
     const yTicks =
-      maxY === minY
+      minY === maxY
         ? [minY]
-        : Array.from({ length: tickCount }, (_, i) => lerp(minY, maxY, i / (tickCount - 1)))
-    const yTickWidth = Math.max(...yTicks.map((v) => textWidth(k, tickText(v), 'dataSm')))
-    const xTickPad = Math.max(...x.map((v) => textWidth(k, tickText(v), 'dataSm'))) / 2
-    const left = box.x + Math.max(yTickWidth + 12, xTickPad)
-    const right = box.x + box.w - Math.max(12, xTickPad)
-    if (right - left < 52 || base - top < 42)
-      throw new Error(
-        'Give seriesPlot more room for axes and legend, or place it in a wider panel.'
-      )
-    const X = plotScale(x, left, right)
-    const Y = plotScale(values, base, top)
-    drawPlotLabel(k, yTitle, box.x, box.y)
-    drawPlotLabel(k, xTitle, (left + right) / 2, base + 28, { align: 'center' })
+        : [
+            ...new Set(
+              Array.from({ length: tickCount }, (_, i) => {
+                const p = i / (tickCount - 1)
+                return minY * (1 - p) + maxY * p
+              })
+            )
+          ]
+    const yText = yTicks.map(tickText)
+    const ySize = fitPlotSize(k, yText, 'dataSm', width * 0.23, yTickSpace / yTicks.length)
+    const yTickWidth = maxTextWidth(k, yText, 'dataSm', ySize)
+    const left = x0 + Math.max(yTickWidth + gap, xTickPad, pad)
+    const right = x0 + width - Math.max(xTickPad, pad)
+    const top = axesTop + ySize / 2
+    const base = axesBottom - xTickHeight - gap - ySize / 2
+    const numericX = numeric ? plotScale([x[0], x.at(-1)], left, right) : null
+    const X = numericX ? (i) => numericX(x[i]) : (i) => lerp(left, right, (i + 0.5) / x.length)
+    const Y = plotScale([minY, maxY], base, top)
+    drawPlotLabel(txt, yTitle, x0, y0)
+    drawPlotLabel(txt, xTitle, x0 + width / 2, xTitleTop, { align: 'center' })
     for (const v of yTicks) {
       const py = Y(v)
       k.line(left, py, right, py, { stroke: 'border', width: 1 })
-      k.text(tickText(v), left - 10, py, { style: 'dataSm', align: 'right' })
+      txt(tickText(v), left - gap, py, 'dataSm', { size: ySize, align: 'right' })
     }
     k.line(left, top, left, base, { stroke: 'steel', width: 1 })
     k.line(left, base, right, base, { stroke: 'steel', width: 1 })
     let lastTick = -Infinity
-    const tickStep = Math.max(1, Math.ceil((x.length - 1) / (k.tall ? 3 : 5)))
-    const endTickLeft = X(x.at(-1)) - textWidth(k, tickText(x.at(-1)), 'dataSm') / 2
-    x.forEach((value, i) => {
-      const title = tickText(value)
-      const half = textWidth(k, title, 'dataSm') / 2
-      const xx = X(value)
-      const final = i === x.length - 1
-      if ((!final && (i % tickStep || xx + half + 8 > endTickLeft)) || xx - half < lastTick + 8)
-        return
-      k.text(title, xx, base + 5, { style: 'dataSm', align: 'center', baseline: 'top' })
+    const tickCenter = ({ index, label }) =>
+      clamp(X(index), x0 + label.width / 2, x0 + width - label.width / 2)
+    const finalTick = xTicks.at(-1)
+    const endTickLeft = tickCenter(finalTick) - finalTick.label.width / 2
+    for (const tick of xTicks) {
+      const { label } = tick
+      const xx = tickCenter(tick)
+      const half = label.width / 2
+      if (tick !== finalTick && (xx + half + gap > endTickLeft || xx - half < lastTick + gap))
+        continue
+      drawPlotLabel(txt, label, xx, base + ySize / 2 + gap, { align: 'center' })
       lastTick = xx + half
-    })
+    }
     const progress = clamp(o.p ?? 1)
+    const annotationBounds = { x: left, y: top, w: right - left, h: base - top }
     for (const { label, y, tone: color = 'steel' } of refs) {
       k.line(left, Y(y), right, Y(y), { stroke: color, dash: [6, 6], width: 1.5 })
-      if (progress > 0) k.chartLabel(label, right, Y(y), { lineColor: color, bounds: box })
+      if (progress > 0 && label)
+        k.chartLabel(label, right, Y(y), { lineColor: color, bounds: annotationBounds })
     }
     const drawn = progress * (x.length - 1)
     series.forEach((entry, j) => {
-      const { color, lines, x: lx, y: ly } = legend[j]
-      k.line(lx, legendTop + ly + 12, lx + 18, legendTop + ly + 12, { stroke: color, width: 4 })
-      drawPlotLabel(k, lines, lx + 26, legendTop + ly)
+      const { color, label, x: lx, y: ly } = legend.entries[j]
+      const inset = legend.inset * legend.scale
+      const labelX = x0 + lx * legend.scale
+      const labelY = legendTop + ly * legend.scale
+      const mid = labelY + (label.size * legend.scale) / 2
+      k.line(labelX, mid, labelX + inset * 0.7, mid, {
+        stroke: color,
+        width: Math.min(4, inset * 0.2)
+      })
+      drawPlotLabel(txt, { ...label, size: label.size * legend.scale }, labelX + inset, labelY)
       for (let i = 0; i <= drawn; i++) {
-        const xx = X(x[i])
+        const xx = X(i)
         const yy = Y(entry.y[i])
         const phase = Math.min(1, (drawn - i) * 3 + progress)
         if (entry.lo || entry.hi) {
@@ -669,113 +825,107 @@
           const stroke = k.tint(color, 0.28)
           k.line(xx, low, xx, high, { stroke, width: 2, alpha: phase })
           for (const y of [low, high])
-            k.line(xx - 5, y, xx + 5, y, { stroke, width: 2, alpha: phase })
+            k.line(xx - pad, y, xx + pad, y, { stroke, width: 2, alpha: phase })
         }
         if (i + 1 < x.length) {
           const p = Math.min(1, drawn - i)
           if (p > 0)
-            k.line(xx, yy, lerp(xx, X(x[i + 1]), p), lerp(yy, Y(entry.y[i + 1]), p), {
+            k.line(xx, yy, lerp(xx, X(i + 1), p), lerp(yy, Y(entry.y[i + 1]), p), {
               stroke: color,
               width: 3
             })
         }
-        k.circle(xx, yy, 4, { fill: color, alpha: phase })
+        k.circle(xx, yy, Math.min(4, pad), { fill: color, alpha: phase })
       }
     })
     for (const mark of marks) {
-      if (
-        !Number.isInteger(mark.index) ||
-        !Number.isInteger(mark.series) ||
-        !series[mark.series] ||
-        x[mark.index] === undefined
-      )
-        throw new Error('A seriesPlot mark must identify an existing series and point.')
-      if (progress > 0 && mark.index <= drawn)
-        k.chartLabel(mark.label, X(x[mark.index]), Y(series[mark.series].y[mark.index]), {
-          lineColor: legend[mark.series].color,
-          bounds: box
+      if (progress > 0 && mark.index <= drawn && mark.label)
+        k.chartLabel(mark.label, X(mark.index), Y(series[mark.series].y[mark.index]), {
+          lineColor: legend.entries[mark.series].color,
+          bounds: annotationBounds
         })
     }
   }
 
-  function matrix(k, box, spec, o) {
+  function matrix(k, txt, box, spec, o) {
     const { rows, cols, values, display, focus = [] } = spec
     if (
-      !rows?.length ||
-      !cols?.length ||
-      values?.length !== rows.length ||
+      !Array.isArray(rows) ||
+      !rows.length ||
+      rows.includes(undefined) ||
+      !Array.isArray(cols) ||
+      !cols.length ||
+      cols.includes(undefined) ||
+      !Array.isArray(values) ||
+      values.length !== rows.length ||
+      values.includes(undefined) ||
       values.some((row) => !finiteValues(row, cols.length)) ||
-      (display &&
-        (display.length !== rows.length ||
+      (display !== undefined &&
+        (!Array.isArray(display) ||
+          display.length !== rows.length ||
+          display.includes(undefined) ||
           display.some(
             (row) =>
               !Array.isArray(row) ||
               row.length !== cols.length ||
+              row.includes(undefined) ||
               row.some((value) => typeof value !== 'string' || !value.trim())
           )))
     )
       throw new Error('Supply a finite value for every matrix cell, with matching display strings.')
-    const columnGap = clamp(Math.floor(box.w / ((cols.length + 1) * 12)), 3, 8)
-    const labelWidth = Math.min(
-      box.w * 0.34,
-      Math.max(...rows.map((name) => textWidth(k, name, 'label'))) + 14
+    const idealColumnGap = clamp(Math.floor(box.w / ((cols.length + 1) * 14)), 2, 8)
+    const idealRowGap = clamp(Math.floor(box.h / ((rows.length + 1) * 14)), 2, 8)
+    const labelWidth = Math.min(box.w * 0.36, maxTextWidth(k, rows, 'label') + 2 * idealColumnGap)
+    const slotWidth = (box.w - labelWidth) / cols.length
+    const slotEstimate = box.h / (rows.length + 1)
+    const columnGap = Math.min(idealColumnGap, slotWidth / 4, labelWidth / 4)
+    const rowGap = Math.min(idealRowGap, slotEstimate / 4)
+    const cellWidth = slotWidth - columnGap
+    const headerBudget = Math.min(box.h * 0.36, slotEstimate * 1.6) - rowGap
+    const heads = cols.map((name) => fitPlotLabel(k, name, cellWidth, headerBudget))
+    const headingHeight = heads.reduce((max, head) => Math.max(max, head.height), 0) + rowGap
+    const slotHeight = (box.h - headingHeight) / rows.length
+    const cellHeight = slotHeight - rowGap
+    const labels = rows.map((name) => fitPlotLabel(k, name, labelWidth - columnGap, cellHeight))
+    const readouts = display ?? values.map((row) => row.map(String))
+    const valSize = fitPlotSize(
+      k,
+      readouts.flat(),
+      'data',
+      cellWidth - 2 * Math.min(columnGap, cellWidth / 6),
+      cellHeight - 2 * Math.min(rowGap, cellHeight / 6)
     )
-    const cellWidth = (box.w - labelWidth) / cols.length
-    const heads = cols.map((name) => plotLabel(k, name, cellWidth - columnGap))
-    const labels = rows.map((name) => plotLabel(k, name, labelWidth - columnGap))
-    const labelHeight = (lines) =>
-      Math.max(0, lines.length - 1) * TK.text.label.line + TK.text.label.size
-    const headerText = Math.max(...heads.map(labelHeight))
-    const minCell = Math.max(TK.text.dataSm.size, ...labels.map(labelHeight)) + 2
-    const rowGap = Math.min(
-      8,
-      Math.floor((box.h - headerText - rows.length * minCell) / (rows.length + 1))
-    )
-    const headingHeight = headerText + rowGap
-    const cellHeight = (box.h - headingHeight) / rows.length
-    if (rowGap < 2)
-      throw new Error(
-        `The ${Math.round(box.w)}×${Math.round(box.h)} px box needs ${headerText + rows.length * minCell + (rows.length + 1) * 2} px of height for these labels and values. Enlarge it or give the matrix its own panel.`
-      )
-    const intensity = plotScale(values.flat(), 0, 1)
+    const intensity = plotScale(plotRange(values), 0, 1)
     const tone = o.tone ?? 'blue'
     const progress = clamp(o.p ?? 1) * (rows.length + cols.length - 1)
-    heads.forEach((lines, c) => {
-      const x = box.x + labelWidth + (c + 0.5) * cellWidth
-      drawPlotLabel(k, lines, x, box.y + headingHeight - rowGap - labelHeight(lines), {
+    heads.forEach((head, c) => {
+      const x = box.x + labelWidth + (c + 0.5) * slotWidth
+      drawPlotLabel(txt, head, x, box.y + headingHeight - rowGap - head.height, {
         align: 'center'
       })
     })
-    labels.forEach((lines, r) => {
-      const y = box.y + headingHeight + r * cellHeight
-      drawPlotLabel(k, lines, box.x, y + (cellHeight - rowGap - labelHeight(lines)) / 2)
+    labels.forEach((label, r) => {
+      const y = box.y + headingHeight + r * slotHeight + rowGap / 2
+      drawPlotLabel(txt, label, box.x + columnGap / 2, y + (cellHeight - label.height) / 2)
       values[r].forEach((value, c) => {
         const alpha = clamp(progress - r - c)
         if (alpha <= 0) return
-        const x = box.x + labelWidth + c * cellWidth
+        const x = box.x + labelWidth + c * slotWidth + columnGap / 2
         const mix = intensity(value)
         const fill =
           mix < 0.65
             ? k.tint(tone, lerp(0.91, 0.43, mix / 0.65))
             : k.shade(tone, lerp(0.42, 0.7, (mix - 0.65) / 0.35))
         const active = focus.some(([row, col]) => row === r && col === c)
-        const label = display?.[r]?.[c] ?? String(value)
-        const style =
-          cellHeight - rowGap >= TK.text.data.line &&
-          textWidth(k, label, 'data') <= cellWidth - columnGap * 2
-            ? 'data'
-            : 'dataSm'
-        if (textWidth(k, label, style) > cellWidth - columnGap * 2)
-          throw new Error('Give matrix more width to show each value at a readable size.')
-        k.rect(x, y, cellWidth - columnGap, cellHeight - rowGap, {
+        k.rect(x, y, cellWidth, cellHeight, {
           fill,
           stroke: active ? 'gold' : undefined,
-          width: 3,
+          width: Math.min(3, rowGap, columnGap),
           radius: 8,
           alpha
         })
-        k.text(label, x + (cellWidth - columnGap) / 2, y + (cellHeight - rowGap) / 2, {
-          style,
+        txt(readouts[r][c], x + cellWidth / 2, y + cellHeight / 2, 'data', {
+          size: valSize,
           align: 'center',
           color: mix < 0.65 ? 'ink' : 'paper',
           alpha
@@ -784,73 +934,74 @@
     })
   }
 
-  function intervals(k, box, items, o) {
+  function intervals(k, txt, box, items, o) {
     const { ref, unit } = o
     if (
-      !items?.length ||
+      !Array.isArray(items) ||
+      !items.length ||
+      items.includes(undefined) ||
       items.some(
         ({ mean, lo, hi }) => ![mean, lo, hi].every(Number.isFinite) || lo > mean || hi < mean
       ) ||
       (ref && !Number.isFinite(ref.value))
     )
       throw new Error('Supply an ordered finite interval and its estimate for every row.')
-    const gap = 14
-    const header = unit ? plotLabel(k, unit, box.w) : []
-    const reference = ref ? plotLabel(k, ref.label, box.w) : []
-    drawPlotLabel(k, header, box.x, box.y)
-    drawPlotLabel(k, reference, box.x, box.y + header.length * TK.text.label.line)
-    const top =
-      box.y + (header.length + reference.length) * TK.text.label.line + (unit || ref ? gap : 0)
-    const width = box.w * (k.tall ? 0.29 : 0.28)
-    const left = box.x + width + gap
-    const right = box.x + box.w - width - gap
-    const X = plotScale(
-      [...items.flatMap(({ lo, hi }) => [lo, hi]), ...(ref ? [ref.value] : [])],
-      left + 6,
-      right - 6
+    const gap = Math.min(12, box.w * 0.04, box.h * 0.04)
+    const width = box.w - gap * 2
+    const start = box.x + gap
+    const end = start + width
+    const header = fitPlotLabel(k, unit ?? '', width, box.h * 0.12)
+    const reference = fitPlotLabel(k, ref?.label ?? '', width, box.h * 0.12)
+    drawPlotLabel(txt, header, start, box.y)
+    drawPlotLabel(txt, reference, start, box.y + header.height)
+    const top = box.y + header.height + reference.height + gap
+    const bottom = box.y + box.h - gap
+    const slotHeight = (bottom - top) / items.length
+    const readouts = items.map(({ display, mean, lo, hi }) => display ?? `${mean} [${lo}, ${hi}]`)
+    const idealLeft = maxTextWidth(
+      k,
+      items.map(({ label }) => label),
+      'label'
     )
-    const rows = items.map((item) => {
-      const label = plotLabel(k, item.label, width)
-      const display = plotLabel(
-        k,
-        item.display ?? `${item.mean} [${item.lo}, ${item.hi}]`,
-        width,
-        'dataSm'
-      )
-      return {
-        label,
-        display,
-        height:
-          Math.max(label.length * TK.text.label.line, display.length * TK.text.dataSm.line, 32) +
-          gap
-      }
-    })
-    const height = rows.reduce((total, row) => total + row.height, 0)
-    if (right - left < 40 || top + height > box.y + box.h)
-      throw new Error('Give intervals a larger box for its labels and full readouts.')
-    if (ref)
-      k.line(X(ref.value), top, X(ref.value), top + height, { stroke: 'steel', dash: [5, 5] })
-    let y = top
+    const idealRight = maxTextWidth(k, readouts, 'dataSm')
+    const minTrack = Math.min(width * 0.56, Math.max(48, width * 0.28))
+    const textSpace = width - minTrack - 2 * gap
+    const share = clamp(idealLeft / (idealLeft + idealRight || 1), 0.2, 0.8)
+    const labelWidth = Math.min(textSpace * share, idealLeft || 1)
+    const displayWidth = Math.min(textSpace * (1 - share), idealRight || 1)
+    const left = start + labelWidth + gap
+    const right = end - displayWidth - gap
+    const radius = Math.min(6, slotHeight * 0.19, (right - left) / 4)
+    const X = plotScale(
+      plotRange([items.flatMap(({ lo, hi }) => [lo, hi]), ref ? [ref.value] : []]),
+      left + radius,
+      right - radius
+    )
+    if (ref) k.line(X(ref.value), top, X(ref.value), bottom, { stroke: 'steel', dash: [5, 5] })
     const progress = clamp(o.p ?? 1) * items.length
-    rows.forEach(({ label, display, height }, i) => {
-      const { lo, mean, hi, tone = plotTones[i % plotTones.length] } = items[i]
-      const py = y + (height - gap) / 2
+    items.forEach(({ label: text, lo, mean, hi, tone }, i) => {
+      const color = tone ?? plotTones[i % plotTones.length]
+      const label = fitPlotLabel(k, text, labelWidth, slotHeight * 0.88)
+      const py = top + (i + 0.5) * slotHeight
       const alpha = clamp(progress - i)
-      drawPlotLabel(k, label, box.x, py - (label.length * TK.text.label.line) / 2)
+      drawPlotLabel(txt, label, start, py - label.height / 2)
       if (alpha > 0) {
-        drawPlotLabel(k, display, box.x + box.w, py - (display.length * TK.text.dataSm.line) / 2, {
-          style: 'dataSm',
+        const display = fitPlotLabel(k, readouts[i], displayWidth, slotHeight * 0.88, 'dataSm')
+        drawPlotLabel(txt, display, end, py - display.height / 2, {
           align: 'right',
           alpha
         })
         const a = lerp(X(mean), X(lo), alpha)
         const b = lerp(X(mean), X(hi), alpha)
-        k.line(a, py, b, py, { stroke: tone, width: 3, alpha })
+        k.line(a, py, b, py, { stroke: color, width: Math.min(3, radius), alpha })
         for (const cap of [a, b])
-          k.line(cap, py - 5, cap, py + 5, { stroke: tone, width: 2, alpha })
-        k.circle(X(mean), py, 6, { fill: tone, alpha })
+          k.line(cap, py - radius, cap, py + radius, {
+            stroke: color,
+            width: Math.min(2, radius),
+            alpha
+          })
+        k.circle(X(mean), py, radius, { fill: color, alpha })
       }
-      y += height
     })
   }
 
@@ -1069,7 +1220,7 @@
         if (size < TK.minTextSize && !diag.small.includes(str)) diag.small.push(str)
         g.globalAlpha = clamp(o.alpha ?? 1) * (k._alpha ?? 1)
         g.font = `${o.weight ?? T0.weight} ${size}px ${FONT[o.font || T0.font] || FONT.sans}`
-        g.letterSpacing = `${T0.tracking}px`
+        g.letterSpacing = `${textTracking(T0, size)}px`
         g.fillStyle = col(o.color, col(T0.color))
         g.shadowColor = 'transparent'
         g.textAlign = o.align || 'left'
@@ -1092,11 +1243,27 @@
         g.letterSpacing = '0px'
         return w
       }
-      const tagWidth = (str) => {
-        const tag = TK.text.tag
-        g.font = `${tag.weight} ${tag.size}px ${FONT[tag.font]}`
-        g.letterSpacing = `${tag.tracking}px`
-        return g.measureText(String(str)).width + tag.size * 1.2
+      const tagWidth = (str, size) => textWidth(k, str, 'tag', size) + size * 1.2
+      const drawBadge = (str, x, y, o, size = TK.text.tag.size) => {
+        const tone = o.tone || 'ink'
+        const w = tagWidth(str, size)
+        const h = size * 1.75
+        const x0 = o.align === 'left' ? x : o.align === 'right' ? x - w : x - w / 2
+        k.rect(x0, y - h / 2, w, h, {
+          fill: tone === 'paper' ? 'surface' : tone === 'muted' ? 'badgeBorder' : tone,
+          stroke: tone === 'paper' ? 'border' : null,
+          width: Math.min(1.5, size * 0.1),
+          radius: h / 2,
+          alpha: o.alpha,
+          shadow: o.shadow
+        })
+        txt(str, x0 + w / 2, y + size / TK.text.tag.size, 'tag', {
+          size,
+          align: 'center',
+          color: ['gold', 'paper', 'muted', 'goldSoft'].includes(tone) ? 'ink' : 'paper',
+          alpha: o.alpha
+        })
+        return w
       }
       const k = {
         t,
@@ -1252,12 +1419,17 @@
           return { x, y, w, h: height }
         },
         seriesPlot: (box, spec, o = {}) =>
-          drawChart('seriesPlot', () => seriesPlot(k, box, spec, o)),
-        matrix: (box, spec, o = {}) => drawChart('matrix', () => matrix(k, box, spec, o)),
+          drawChart('seriesPlot', box, () => seriesPlot(k, txt, box, spec, o)),
+        matrix: (box, spec, o = {}) => drawChart('matrix', box, () => matrix(k, txt, box, spec, o)),
         intervals: (box, items, o = {}) =>
-          drawChart('intervals', () => intervals(k, box, items, o)),
+          drawChart('intervals', box, () => intervals(k, txt, box, items, o)),
         bars(x, y, w, items, o = {}) {
-          const max = o.max ?? Math.max(...items.map((i) => i.value)),
+          if (
+            items.some(({ value }) => !Number.isFinite(value)) ||
+            (o.max != null && !Number.isFinite(o.max))
+          )
+            throw new Error('k.bars: Supply finite bar values and maximum.')
+          const max = o.max ?? items.reduce((highest, { value }) => Math.max(highest, value), 0),
             bh = o.height ?? 32,
             Lb = TK.text.label,
             p = o.p ?? 1
@@ -1266,9 +1438,9 @@
             txt(it.label, x, yy, 'label', { baseline: 'top' })
             const by = yy + Lb.line + 6
             k.rect(x, by, w, bh, { fill: 'track', radius: bh / 2 })
-            const vw = Math.max(bh, w * clamp(it.value / max) * clamp(p)),
-              inside = x + vw + 130 > x + w
-            if (p > 0) k.rect(x, by, vw, bh, { fill: it.tone || 'gold', radius: bh / 2 })
+            const vw = max > 0 && it.value > 0 ? w * clamp(it.value / max) * clamp(p) : 0
+            const inside = vw > 0 && vw + 130 > w
+            if (vw > 0) k.rect(x, by, vw, bh, { fill: it.tone || 'gold', radius: bh / 2 })
             txt(
               it.display ?? String(it.value),
               inside ? x + 14 : x + vw + 12,
@@ -1702,27 +1874,7 @@
           return txt(str, x, y, o.style || 'body', o)
         },
         // small pill tag: tone ink|gold|good|bad|muted|paper
-        label(str, x, y, o = {}) {
-          const T0 = TK.text.tag,
-            tone = o.tone || 'ink'
-          const w = tagWidth(str),
-            h = T0.size * 1.75
-          const x0 = o.align === 'left' ? x : o.align === 'right' ? x - w : x - w / 2
-          k.rect(x0, y - h / 2, w, h, {
-            fill: tone === 'paper' ? 'surface' : tone === 'muted' ? 'badgeBorder' : tone,
-            stroke: tone === 'paper' ? 'border' : null,
-            width: 1.5,
-            radius: h / 2,
-            alpha: o.alpha,
-            shadow: o.shadow
-          })
-          txt(str, x0 + w / 2, y + 1, 'tag', {
-            align: 'center',
-            color: ['gold', 'paper', 'muted', 'goldSoft'].includes(tone) ? 'ink' : 'paper',
-            alpha: o.alpha
-          })
-          return w
-        },
+        label: (str, x, y, o = {}) => drawBadge(str, x, y, o),
         // Queue upright annotations so point values drawn later in the frame take priority.
         chartLabel(str, x, y, o = {}) {
           const anchor = g.getTransform().transformPoint({ x, y })
@@ -1923,17 +2075,31 @@
           try {
             g.setTransform(dpr, 0, 0, dpr, 0, 0)
             const occupied = texts.map((text) => text.r)
-            const h = TK.text.tag.size * 1.75
             for (const label of chartLabels) {
               const { str, x, y, tone, lineColor, alpha } = label
               if (alpha <= 0) continue
-              const w = tagWidth(str)
-              const [bx, by] = chartLabelPosition(label, w, h, W, H, occupied, cards, occ)
+              const region = chartLabelRegion(label, W, H, cards)
+              let gap = 8
+              let size = TK.text.tag.size
+              if (label.bounds) {
+                const width = region[2] - region[0]
+                const height = region[3] - region[1]
+                if (width <= 0 || height <= 0) continue
+                gap = Math.min(gap, width / 10, height / 10)
+                size *= Math.min(
+                  1,
+                  ((width - 2 * gap) * 0.99) / tagWidth(str, size),
+                  ((height - 2 * gap) * 0.99) / (size * 1.75)
+                )
+              }
+              const w = tagWidth(str, size)
+              const h = size * 1.75
+              const [bx, by] = chartLabelPosition(label, w, h, { W, H, region, gap }, occupied, occ)
               const edgeX = clamp(x, bx, bx + w)
               const edgeY = clamp(y, by, by + h)
               if (Math.hypot(x - edgeX, y - edgeY) >= 8)
                 k.line(x, y, edgeX, edgeY, { stroke: lineColor, width: 2, alpha })
-              k.label(str, bx, by + h / 2, { align: 'left', tone, alpha })
+              drawBadge(str, bx, by + h / 2, { align: 'left', tone, alpha }, size)
               occupied.push([bx, by, bx + w, by + h])
             }
           } finally {
