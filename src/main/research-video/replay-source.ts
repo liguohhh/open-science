@@ -65,7 +65,9 @@ export function operationReplaySource(
     graph && branchId ? resolveMessageBranchPath(graph, branchId) : session.messages
   ).filter((m) => !isHiddenControlMessage(m) && ['user', 'agent', 'assistant'].includes(m.role))
   const messageIds = new Set(messages.map((m) => m.id))
-  const activities =
+  const allActivities = graph?.activities ?? session.activities ?? []
+  const activitiesById = new Map(allActivities.map((activity) => [activity.id, activity]))
+  const visibleActivities =
     graph && branch
       ? resolveActiveConversationActivities({
           ...graph,
@@ -74,9 +76,12 @@ export function operationReplaySource(
             f.id === branch.agentFrameId ? { ...f, activeBranchId: branch.id } : f
           )
         }).activities
-      : (session.activities ?? []).filter(
-          (a) => a.promptMessageId && messageIds.has(a.promptMessageId)
-        )
+      : allActivities
+  // The UI projection keeps the visible activity order but drops branch provenance.
+  const activities = visibleActivities.flatMap(({ id }) => {
+    const activity = activitiesById.get(id)
+    return activity?.promptMessageId && messageIds.has(activity.promptMessageId) ? [activity] : []
+  })
   const events: ReplayEvidence[] = []
   const omissions: string[] = []
   // Parent runs are visible only before the fork; sibling runs never become inherited evidence.
@@ -143,7 +148,6 @@ export function operationReplaySource(
   if (planRecords.some((p) => !p.messageId || !messageIds.has(p.messageId)))
     omissions.push('Plans without a selected-branch prompt link are omitted.')
   const linkedJobs = new Map<string, string>()
-  const allActivities = graph?.activities ?? session.activities ?? []
   for (const job of records.jobs) {
     // A session owner alone does not establish branch ownership. Require an exact returned ID.
     const links = allActivities.filter((a) => {
@@ -202,7 +206,14 @@ export function operationReplaySource(
         text: p.text,
         recordedAt: p.at
       })
-    for (const a of activities.filter((a) => a.promptMessageId === message.id))
+    const notebookRuns = runsByMessage.get(message.id) ?? []
+    for (const a of activities.filter((a) => a.promptMessageId === message.id)) {
+      // A Notebook record for the same invocation already carries the code and recorded output.
+      if (
+        a.executionInvocationId &&
+        notebookRuns.some((run) => run.executionInvocationId === a.executionInvocationId)
+      )
+        continue
       add({
         id: `activity:${a.id}`,
         messageId: message.id,
@@ -221,7 +232,8 @@ export function operationReplaySource(
             .join('\n') || 'No execution output is recorded.',
         recordedAt: a.createdAt
       })
-    for (const run of runsByMessage.get(message.id) ?? []) {
+    }
+    for (const run of notebookRuns) {
       add({
         id: `notebook:${run.id}`,
         messageId: message.id,

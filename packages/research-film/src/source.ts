@@ -86,6 +86,7 @@ export type ReplayRecords = {
     id: string
     messageId?: string
     branchId?: string
+    executionInvocationId?: string
     status: string
     code: string
     output: string

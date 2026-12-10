@@ -588,6 +588,7 @@ export async function composeResearchFilm({
           id: run.runId,
           messageId: run.promptMessageId,
           branchId: run.messageBranchId,
+          executionInvocationId: run.executionInvocationId,
           status: run.status,
           code: run.script,
           output: notebookReplayOutput(run.text),
