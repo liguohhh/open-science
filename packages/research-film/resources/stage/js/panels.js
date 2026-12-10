@@ -202,8 +202,8 @@
     const yr = p.y_range || [Math.min(0, ylo), yhi + (yhi - Math.min(0, ylo)) * 0.08]
     const fs = tall ? 22 : 18
     const bx = { x: 92, y: 18, w: cw - 120, h: ch - 70 }
-    const X = (x) => bx.x + ((x - xr[0]) / (xr[1] - xr[0])) * bx.w,
-      Y = (y) => bx.y + bx.h - ((y - yr[0]) / (yr[1] - yr[0])) * bx.h
+    const X = (x) => bx.x + ((x - xr[0]) / (xr[1] - xr[0] || 1)) * bx.w,
+      Y = (y) => bx.y + bx.h - ((y - yr[0]) / (yr[1] - yr[0] || 1)) * bx.h
     const at = (x, ys) => {
       const xs = d.x
       if (x <= xs[0]) return ys[0]

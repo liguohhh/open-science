@@ -317,7 +317,10 @@ it.each([0, undefined])('finishes a valid screenplay with advisory score %s', as
         {
           ...spec.scenes[1],
           lines: [{ caption: 'The evidence remains uncertain.' }, FILM_CLOSING_LINE],
-          panels: [{ type: 'end_card', at: '1' }]
+          panels: [
+            { type: 'title', text: 'Evidence' },
+            { type: 'end_card', at: '0', until: '1' }
+          ]
         }
       ]
     }
@@ -376,8 +379,96 @@ it('uses the default comparison reveal for malformed timing while preserving con
   })
   expect(fallback.right).not.toHaveProperty('at')
   expect(parse({ title: 'After', at: '0' }).right?.at).toBe('0')
+  expect(parse({ title: 'After', at: '0:20' }).right?.at).toBe('0')
+  expect(parse({ title: 'After', at: '0:20+0.2' }).right?.at).toBe('0+0.2')
+  expect(parse({ title: 'After', at: '99:20' }).right?.at).toBe('0')
   expect(() => parse({ at: 'after the first line' })).toThrow()
 })
+
+it.each(['partial', 'complete'])(
+  'validates a %s replacement for only the affected scenes',
+  async (format) => {
+    const directory = await mkdtemp(join(tmpdir(), 'film-scene-repair-'))
+    try {
+      const affected = {
+        id: 'result',
+        role: 'result',
+        msg: -1,
+        lines: [
+          { caption: 'Day 4 showed 11 observations.', say: 'Day four showed eleven observations.' }
+        ],
+        panels: [{ type: 'figure', file: 'missing.png', at: 'day' }]
+      }
+      const draft = {
+        ...spec,
+        version: 0,
+        session: 'guess.json',
+        files: 'elsewhere',
+        profile: 'unknown',
+        voice: { voice: 'other', speed: 0.75 },
+        scenes: [spec.scenes[0], affected, spec.scenes[1]]
+      }
+      const corrected = {
+        ...affected,
+        msg: 0,
+        panels: [{ ...affected.panels[0], file: 'files/plot.png' }]
+      }
+      const replacement =
+        format === 'partial'
+          ? { scenes: [corrected] }
+          : {
+              ...draft,
+              scenes: [
+                { ...spec.scenes[0], lines: [{ caption: 'Unsupported replacement.' }] },
+                corrected,
+                spec.scenes[1]
+              ]
+            }
+      await mkdir(join(directory, 'files'))
+      await writeFile(join(directory, 'files', 'plot.png'), 'fixture')
+      const writeScreenplay = vi
+        .fn()
+        .mockResolvedValueOnce(JSON.stringify(draft))
+        .mockResolvedValueOnce(JSON.stringify(replacement))
+      const onVoiceNormalized = vi.fn()
+      const saved = new Map<string, string>()
+      const result = await authorResearchFilmSource({
+        source,
+        directory,
+        onVoiceNormalized,
+        checkpoint: {
+          read: async (key) => saved.get(key),
+          save: async (key, value) => {
+            saved.set(key, value)
+          }
+        },
+        author: { writeScreenplay, writeAnimation: async () => 'k.circle(10, 10, 3)' },
+        signal: new AbortController().signal
+      })
+      expect(onVoiceNormalized).toHaveBeenCalledOnce()
+      expect(writeScreenplay.mock.calls[1][2].error).toContain('containing only these scenes')
+      expect(writeScreenplay.mock.calls[1][2].error).toContain('.msg -1')
+      expect(writeScreenplay.mock.calls[1][2].error).toContain('missing.png')
+      expect(JSON.parse(saved.get('screenplay')!)).toEqual(
+        JSON.parse(await readFile(result.specPath, 'utf8'))
+      )
+      expect(result.spec).toMatchObject({
+        version: 1,
+        session: 'session.json',
+        files: 'files',
+        profile: 'user',
+        scenes: [
+          spec.scenes[0],
+          { ...corrected, panels: [{ type: 'figure', file: 'plot.png', at: '0:day' }] },
+          spec.scenes[1]
+        ]
+      })
+      expect(result.spec).not.toHaveProperty('voice')
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  }
+)
 
 it('preserves a long verdict and gives its remaining pages time before the next narration', () => {
   const text = 'The measured difference remains uncertain. '.repeat(8) + '不能据此得出因果结论。'

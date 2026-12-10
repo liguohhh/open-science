@@ -3,6 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Script } from 'node:vm'
 import { parseSync, traverse, types as t, type NodePath } from '@babel/core'
+import { normalizeVideoCue } from './cues.js'
 import type { VideoSpec } from './timeline.js'
 import type { FilmVisualIssue } from './visual-review.js'
 import {
@@ -56,12 +57,61 @@ export class ResearchFilmAnimationSyntaxError extends ResearchFilmDraftError {
 
 export class ResearchFilmAppUsageError extends ResearchFilmDraftError {}
 
-const cuePattern = /^(end|\d+)(\.end|:([^\s+-]+(?:-[^\s+\d-][^\s+-]*)*))?([+-]\d+(?:\.\d+)?)?$/u
-const cueWord = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}_.%,]/gu, '')
-
 function memberName(node: t.MemberExpression | t.OptionalMemberExpression): string | undefined {
   if (node.computed) return t.isStringLiteral(node.property) ? node.property.value : undefined
   return t.isIdentifier(node.property) ? node.property.name : undefined
+}
+
+function kitCall(node: t.Node): string | undefined {
+  if (!t.isCallExpression(node) && !t.isOptionalCallExpression(node)) return
+  const { callee } = node
+  if (t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee))
+    if (t.isIdentifier(callee.object, { name: 'k' })) return memberName(callee)
+}
+
+function animationAst(code: string): t.File {
+  const ast = parseSync(code, { configFile: false, babelrc: false, sourceType: 'script' })
+  if (!ast) throw new Error('Animation syntax tree is unavailable.')
+  return ast
+}
+
+function locateChartFailures(
+  spec: VideoSpec,
+  issues: FilmVisualIssue[] | undefined,
+  scripts: ReadonlyMap<string, string> | undefined
+): FilmVisualIssue[] | undefined {
+  if (!scripts) return issues
+  const calls = new Map<string, Set<string>>()
+  const usesChart = (file: string, method: string): boolean => {
+    let methods = calls.get(file)
+    if (!methods) {
+      methods = new Set()
+      const code = scripts.get(file)
+      if (code)
+        t.traverseFast(animationAst('(function(k){' + code + '\n})'), (node) => {
+          const name = kitCall(node)
+          if (name) methods!.add(name)
+        })
+      calls.set(file, methods)
+    }
+    return methods.has(method)
+  }
+  return issues?.map((issue) => {
+    const method = /^(?:(?:16x9|9x16): )?Drawing error: k\.(seriesPlot|matrix|intervals): /u.exec(
+      issue.message
+    )?.[1]
+    if (!issue.renderFailure || !issue.script || !method) return issue
+    const scene = spec.scenes.find(({ id }) => id === issue.scene)
+    const candidates = new Set([
+      issue.script,
+      ...(scene?.panels.flatMap((panel) =>
+        panel.script === issue.script && Array.isArray(panel.use) ? (panel.use as string[]) : []
+      ) ?? [])
+    ])
+    const origins = [...candidates].filter((file) => usesChart(file, method))
+    // Repair the precise shared owner only when a single file calls the failing primitive.
+    return origins.length === 1 ? { ...issue, script: origins[0] } : issue
+  })
 }
 
 type SessionAppReference = 'browser' | 'app' | 'export'
@@ -159,11 +209,68 @@ const animationBrowserCalls = new Set([
   'structuredClone'
 ])
 
-function validateHelperCalls(ast: t.File, file: string, helperEnd: number): void {
+function requiredArgs(params: t.Function['params']): number {
+  const optional = params.findIndex(
+    (param) => t.isAssignmentPattern(param) || t.isRestElement(param)
+  )
+  return optional < 0 ? params.length : optional
+}
+
+function helperArity(source: string | undefined): Map<string, number> {
+  const result = new Map<string, number>()
+  if (!source) return result
+  const ast = parseSync('(function(k){' + source + '\n})', {
+    configFile: false,
+    babelrc: false,
+    sourceType: 'script'
+  })
+  const outer = ast?.program.body[0]
+  if (!t.isExpressionStatement(outer) || !t.isFunctionExpression(outer.expression)) return result
+  for (const statement of outer.expression.body.body) {
+    if (t.isFunctionDeclaration(statement) && statement.id)
+      result.set(statement.id.name, requiredArgs(statement.params))
+    if (t.isVariableDeclaration(statement)) {
+      for (const { id, init } of statement.declarations)
+        if (
+          t.isIdentifier(id) &&
+          (t.isFunctionExpression(init) || t.isArrowFunctionExpression(init))
+        )
+          result.set(id.name, requiredArgs(init.params))
+    }
+  }
+  return result
+}
+
+function validateHelperCalls(
+  ast: t.File,
+  file: string,
+  helperEnd: number,
+  reviewedArity?: ReadonlyMap<string, number>
+): void {
   const check = (path: NodePath<t.CallExpression | t.OptionalCallExpression>): void => {
     const { callee } = path.node
     if (!t.isIdentifier(callee)) return
     const { name } = callee
+    const binding = path.scope.getBinding(name)
+    const previous = reviewedArity?.get(name)
+    if (
+      binding &&
+      previous !== undefined &&
+      (path.node.start ?? 0) >= helperEnd &&
+      (binding.path.node.start ?? helperEnd) < helperEnd &&
+      !path.node.arguments.some((argument) => t.isSpreadElement(argument))
+    ) {
+      const definition = binding.path.isVariableDeclarator()
+        ? binding.path.get('init')
+        : binding.path
+      if (definition.isFunction()) {
+        const minimum = requiredArgs(definition.node.params)
+        if (minimum > previous && minimum > path.node.arguments.length)
+          throw new ResearchFilmDraftError(
+            `${file}: ${name} now requires ${minimum} arguments. Preserve its existing call signature.`
+          )
+      }
+    }
     if (path.scope.hasBinding(name) || animationBrowserCalls.has(name)) return
     const helpers = Object.entries(path.scope.getAllBindings())
       .filter(([, binding]) => {
@@ -209,62 +316,56 @@ function animationVisualFeedback(
   ].join('\n')
 }
 
-function validateLiteralCue(
-  argument: t.Node | null | undefined,
-  scenes: VideoSpec['scenes'],
-  file: string
-): void {
-  const cue = t.isStringLiteral(argument)
-    ? argument.value
-    : t.isTemplateLiteral(argument) && !argument.expressions.length
-      ? argument.quasis[0]?.value.cooked
-      : undefined
-  if (cue == null) return
-  const match = cuePattern.exec(cue)
-  if (!match || (match[1] === 'end' && match[2]))
-    throw new ResearchFilmDraftError(
-      `${file}: invalid cue ${JSON.stringify(cue)}. Use a caption line index, such as "0", or a scene end cue, such as "end-1".`
-    )
-  if (match[1] === 'end') return
-  const index = Number(match[1])
-  for (const scene of scenes) {
-    const caption = scene.lines[index]?.caption
-    const keyword = match[3] && cueWord(match[3])
-    if (
-      caption !== undefined &&
-      (!match[3] ||
-        (keyword &&
-          caption
-            .trim()
-            .split(/\s+/u)
-            .some((word) => cueWord(word).startsWith(keyword))))
-    )
-      continue
-    throw new ResearchFilmDraftError(
-      `${file}: cue ${JSON.stringify(cue)} is missing from scene ${scene.id}, caption line ${index} (${JSON.stringify(caption ?? '')}). Use an actual caption token, the line index alone, or a numeric time.`
-    )
-  }
-}
-
 function validateAnimationCalls(
   code: string,
   input: ResearchVideoAnimationInput,
   scenes: VideoSpec['scenes'],
-  helperEnd: number
-): boolean {
-  const ast = parseSync(code, { configFile: false, babelrc: false, sourceType: 'script' })
-  if (!ast) throw new Error('Animation syntax tree is unavailable.')
-  validateHelperCalls(ast, input.path, helperEnd)
+  helperEnd: number,
+  reviewedArity?: ReadonlyMap<string, number>
+): { appCall: boolean; edits: Array<{ start: number; end: number; value: string }> } {
+  const edits: Array<{ start: number; end: number; value: string }> = []
+  const replace = (node: t.Node | null | undefined, value: string): void => {
+    if (node?.start != null && node.end != null && node.start >= helperEnd)
+      edits.push({ start: node.start - helperEnd, end: node.end - helperEnd, value })
+  }
+  const captions = scenes.map((scene) => scene.lines.map((line) => line.caption))
+  const check = (argument: t.Node | null | undefined): void => {
+    const cue = t.isStringLiteral(argument)
+      ? argument.value
+      : t.isTemplateLiteral(argument) && !argument.expressions.length
+        ? argument.quasis[0]?.value.cooked
+        : undefined
+    if (cue == null || !captions.length) return
+    let normalized: string[]
+    try {
+      normalized = captions.map((lines) => normalizeVideoCue(cue, lines) ?? '0')
+    } catch {
+      throw new ResearchFilmDraftError(
+        `${input.path}: invalid cue ${JSON.stringify(cue)}. Use a line index like "0" or a numeric time.`
+      )
+    }
+    if (normalized.some((value) => value !== normalized[0]))
+      throw new ResearchFilmDraftError(
+        `${input.path}: cue ${JSON.stringify(cue)} resolves differently across scenes. Pass the time from the calling scene.`
+      )
+    if (normalized[0] !== cue) replace(argument, JSON.stringify(normalized[0]))
+  }
+  const ast = animationAst(code)
+  validateHelperCalls(ast, input.path, helperEnd, reviewedArity)
   t.traverseFast(ast, (node) => {
-    if (!t.isCallExpression(node) && !t.isOptionalCallExpression(node) && !t.isNewExpression(node))
-      return
-    const callee = node.callee
-    if (
-      (!t.isMemberExpression(callee) && !t.isOptionalMemberExpression(callee)) ||
-      !t.isIdentifier(callee.object, { name: 'k' })
-    )
-      return
-    const method = memberName(callee)
+    if (!t.isCallExpression(node) && !t.isOptionalCallExpression(node)) return
+    const method = kitCall(node)
+    if (!method) return
+    if (method === 'matrix' && t.isObjectExpression(node.arguments[1]))
+      for (const property of node.arguments[1].properties)
+        if (
+          t.isObjectProperty(property) &&
+          !property.computed &&
+          (t.isIdentifier(property.key, { name: 'display' }) ||
+            t.isStringLiteral(property.key, { value: 'display' })) &&
+          t.isBooleanLiteral(property.value, { value: true })
+        )
+          replace(property.value, 'void 0')
     if (
       (method === 'camera' || method === 'group') &&
       node.arguments.length < 2 &&
@@ -273,8 +374,6 @@ function validateAnimationCalls(
       throw new ResearchFilmDraftError(
         `${input.path}: k.${method}(options, draw) needs a drawing function as its second argument. Move the intended drawing statements into the callback or remove the call.`
       )
-    const check = (argument: t.Node | null | undefined): void =>
-      validateLiteralCue(argument, scenes, input.path)
     if (method === 'cue' || method === 'since' || method === 'seg') check(node.arguments[0])
     if (method === 'seg' && !t.isSpreadElement(node.arguments[0])) check(node.arguments[1])
     if (method === 'timeline' && t.isArrayExpression(node.arguments[0])) {
@@ -293,7 +392,7 @@ function validateAnimationCalls(
     throw new ResearchFilmAppUsageError(
       `${input.path}: call a documented window.APP export in executable drawing code or in a shared helper used by this scene. Displaying the call as text does not render the approved App.`
     )
-  return appCall
+  return { appCall, edits }
 }
 
 /** Validate before authoring so an invalid plan can use the screenplay's correction allowance. */
@@ -382,6 +481,7 @@ export async function writeResearchVideoAnimations(
   onRepairFallback?: (file: string, category: string) => void
 ): Promise<void> {
   const { panels, shared, scripts } = researchVideoAnimationPlan(spec)
+  const issues = locateChartFailures(spec, visualIssues, reviewedScripts)
   const total = shared.length + scripts.length
   let completed = 0
   progress?.(completed, total)
@@ -418,6 +518,51 @@ export async function writeResearchVideoAnimations(
       sharedFiles: Object.fromEntries(shared.filter((p) => files[p]).map((p) => [p, files[p]])),
       ...(requiresSessionAppCall && { requiresSessionAppCall })
     }
+    const linkedPanels =
+      isShared && reviewedScripts
+        ? spec.scenes.flatMap((scene) =>
+            scene.panels.flatMap((panel) =>
+              panel.type === 'animation' &&
+              typeof panel.script === 'string' &&
+              Array.isArray(panel.use) &&
+              panel.use.includes(name) &&
+              reviewedScripts.has(panel.script)
+                ? [{ scene, script: panel.script, helpers: panel.use as string[] }]
+                : []
+            )
+          )
+        : []
+    const checkDependents = (replacement: string): void => {
+      if (!linkedPanels.length) return
+      const previous = helperArity(reviewedScripts?.get(name))
+      for (const { scene, script, helpers } of linkedPanels) {
+        const prefix =
+          '(function(k){' +
+          helpers
+            .map((helper) =>
+              helper === name ? replacement : (files[helper] ?? reviewedScripts?.get(helper))
+            )
+            .join('\n;\n') +
+          '\n;\n'
+        const executable = prefix + reviewedScripts!.get(script) + '\n})'
+        try {
+          const syntax = animationSyntaxError(executable, script)
+          if (syntax) throw syntax
+          validateAnimationCalls(
+            executable,
+            { ...input, path: script },
+            [scene],
+            prefix.length,
+            previous
+          )
+        } catch (error) {
+          throw new ResearchFilmDraftError(
+            `${name} breaks ${script}. Preserve the shared functions the scene calls. ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error }
+          )
+        }
+      }
+    }
     let appCall = false
     const validate = (raw: string, attempt: FilmValidationAttempt): string => {
       const text = withoutLeadingThinking(raw)
@@ -450,7 +595,11 @@ export async function writeResearchVideoAnimations(
         onSyntaxError?.(failure, attempt, rejectedSyntaxContext(error))
         throw new ResearchFilmAnimationSyntaxError(failure, error)
       }
-      appCall = validateAnimationCalls(executable, input, scenes, prefix.length)
+      const checked = validateAnimationCalls(executable, input, scenes, prefix.length)
+      for (const edit of checked.edits.sort((a, b) => b.start - a.start))
+        code = code.slice(0, edit.start) + edit.value + code.slice(edit.end)
+      checkDependents(code)
+      appCall = checked.appCall
       return code
     }
     const key = createHash('sha256').update(JSON.stringify(input)).digest('hex')
@@ -462,7 +611,7 @@ export async function writeResearchVideoAnimations(
             save: checkpoint.save
           }
         : checkpoint
-    const feedback = animationVisualFeedback(visualIssues, name)
+    const feedback = animationVisualFeedback(issues, name)
     const code = await writeWithResearchFilmCorrection(
       (correction) => writer(input, signal, correction).then(withoutLeadingThinking),
       validate,
@@ -474,7 +623,7 @@ export async function writeResearchVideoAnimations(
       true,
       feedback &&
         reviewed !== undefined &&
-        !visualIssues?.some((issue) => issue.script === name && (issue.renderFailure || issue.app))
+        !issues?.some((issue) => issue.script === name && (issue.renderFailure || issue.app))
         ? (error) => {
             const retained = validate(reviewed, 'checkpoint')
             onRepairFallback?.(

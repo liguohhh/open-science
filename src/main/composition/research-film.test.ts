@@ -160,7 +160,14 @@ it.each(outcomes)(
         usage: { inputTokens: 10, outputTokens: 20 }
       }
       if (outcome === 'recovered')
-        mocks.run.mockResolvedValueOnce({ ...result, text: '{', stopReason: 'max_tokens' })
+        mocks.run
+          .mockRejectedValueOnce(
+            new RestrictedInferenceError('first-text-timeout', 'No text', {
+              ...result.usage,
+              cacheTokens: 0
+            })
+          )
+          .mockResolvedValueOnce({ ...result, text: '{"title":', stopReason: 'end_turn' })
       mocks.run.mockResolvedValueOnce({
         ...result,
         stopReason: 'end_turn',
@@ -550,7 +557,7 @@ it.each(outcomes)(
         expect(status.result).toBeUndefined()
         const calls =
           outcome === 'recovered'
-            ? 5
+            ? 6
             : ['max_tokens', 'max_turn_requests', 'empty'].includes(outcome)
               ? 2
               : 1
@@ -564,7 +571,7 @@ it.each(outcomes)(
           new Set(mocks.run.mock.calls.map(([request]) => JSON.stringify(request.target.model)))
             .size
         ).toBe(1)
-        if (calls > 1) {
+        if (calls > 1 && outcome !== 'recovered') {
           const correction = JSON.parse(mocks.run.mock.calls[1][0].prompt).correction
           expect(correction).toMatchObject({
             draft: '',
@@ -583,13 +590,25 @@ it.each(outcomes)(
               call.firstTextTimeoutMs
             ])
           ).toEqual([
-            ['medium', 16384, 240000],
-            ['medium', 16384, 240000],
-            ['low', 4096, 120000],
-            ['low', 8192, 180000],
-            ['low', 8192, 180000]
+            ['low', 16384, 120000],
+            ['low', 16384, 120000],
+            ['low', 16384, 120000],
+            ['low', 4096, 90000],
+            ['low', 8192, 90000],
+            ['low', 8192, 90000]
           ])
-          const animationCorrection = JSON.parse(mocks.run.mock.calls[4][0].prompt)
+          const [first, retry, screenplayCorrection] = mocks.run.mock.calls.map(
+            ([call]) => call.prompt
+          )
+          expect(retry).toBe(first)
+          expect(JSON.parse(screenplayCorrection).correction).toMatchObject({ draft: '{"title":' })
+          expect(mocks.run.mock.calls[0][0].emptyOutputRecovery).toBe('observe')
+          expect(
+            mocks.run.mock.calls
+              .slice(1)
+              .every(([call]) => call.emptyOutputRecovery === 'disable-thinking')
+          ).toBe(true)
+          const animationCorrection = JSON.parse(mocks.run.mock.calls[5][0].prompt)
           expect(animationCorrection).toMatchObject({
             path: 'anims/hook.js',
             correction: { draft: '' }

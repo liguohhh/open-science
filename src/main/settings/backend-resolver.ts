@@ -1,3 +1,4 @@
+import type { MessagesBridgeTarget } from './messages-bridge'
 import { codeBuddyAccounts } from '../../shared/codebuddy-subscription'
 import { codeBuddyAccountEnvironment } from './codebuddy-profile'
 import { importCodeBuddyHistory, type CodeBuddySessionProfile } from './codebuddy-session-profile'
@@ -86,6 +87,7 @@ export type AgentBackendResolutionContext = {
   isolateConfiguration?: boolean
   // A disposable single-target runtime can set a process-wide output budget safely.
   useResolvedModelOutputLimit?: boolean
+  emptyOutputRecovery?: MessagesBridgeTarget['emptyOutputRecovery']
   maxOutputTokens?: number
 }
 
@@ -695,7 +697,11 @@ export class AgentBackendResolver {
         scopedOutput && context.maxOutputTokens !== undefined
           ? Math.min(context.maxOutputTokens, providerLimit ?? context.maxOutputTokens)
           : providerLimit
-      const transport = await this.transports.acquire({ activeTarget: target, plan })
+      const transport = await this.transports.acquire({
+        activeTarget: target,
+        plan,
+        ...(context.emptyOutputRecovery && { emptyOutputRecovery: context.emptyOutputRecovery })
+      })
       return {
         framework,
         providerId: target.providerId,

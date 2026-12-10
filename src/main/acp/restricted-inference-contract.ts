@@ -58,6 +58,7 @@ export type RestrictedInferenceRunInput = Readonly<{
     cleanupStartedMs: number
     finishedMs: number
   }) => void
+  emptyOutputRecovery?: 'observe' | 'disable-thinking'
   firstTextTimeoutMs?: number
   maxOutputTokens?: number
   outputLimitBytes?: number

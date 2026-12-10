@@ -249,6 +249,34 @@ export function createResearchFilmAuthor(
         )
       )
       const kitExamples: string[] = []
+      const sceneText = JSON.stringify(scenes)
+      const chartEvidence =
+        sceneText +
+        ' ' +
+        source.messages
+          .filter((message) => references.has(message.i) || references.has(message.id))
+          .map((message) => message.md)
+          .join(' ')
+      if (/matrix|confusion|heat[ -]?map|矩阵|熱圖|热图/iu.test(chartEvidence))
+        kitExamples.push(
+          'Use k.matrix(box, { rows, cols, values, display, focus: [[row, column]] }, { p, tone: "blue" }) for a real confusion matrix or heat map. Pass the supplied rectangular data in row order. Omit display to show the raw numbers. Use a matching string[][] only for explicit cell labels. Focus uses zero-based indices.'
+        )
+      if (
+        /\b(trend|threshold|trajectory|series|time course|error bars?)\b|趋势|阈值|趨勢|閾值|误差棒/iu.test(
+          chartEvidence
+        )
+      )
+        kitExamples.push(
+          'Use k.seriesPlot(box, { x, series: [{ label, y, lo, hi, tone }], refs: [{ y, label }], marks: [{ series: 0, index: 0, label }] }, { p, xLabel, yLabel }). Match every series and any optional bounds to x. Use only observed points and supplied intervals.'
+        )
+      if (
+        /confidence interval|credible interval|forest plot|\b(mean|bounds|intervals?)\b|置信区间|可信区间|区间估计|信賴區間/iu.test(
+          chartEvidence
+        )
+      )
+        kitExamples.push(
+          'Use k.intervals(box, [{ label, mean, lo, hi, display, tone }], { p, ref: { value, label }, unit }). The reference and unit are optional. Use the reported estimate and uncertainty bounds.'
+        )
       if (input.shared)
         kitExamples.push(
           'Define reusable geometry in a function such as drawSubject(k, bounds, state). The calling scene supplies the position, size and state.'
@@ -323,7 +351,8 @@ export class ResearchFilmScreenplayAssetError extends Error {
 function normalizeScreenplayAssets(
   spec: ResearchVideoScreenplay,
   stagedFiles: readonly string[],
-  onPreviewOmitted?: (field: string) => void
+  onPreviewOmitted?: (field: string) => void,
+  onSceneError?: (id: string, error: ResearchFilmScreenplayAssetError) => void
 ): void {
   const staged = new Set(stagedFiles)
   const normalize = (value: unknown, field: string): string | undefined => {
@@ -355,35 +384,52 @@ function normalizeScreenplayAssets(
       key: 'file'
     }))
   ].filter(({ owner, key }) => owner[key] !== undefined)
-  const previews = fields.map(({ owner, field, key }) => normalize(owner[key], field))
+  const tryScene = <T>(sceneId: string | undefined, check: () => T): T | undefined => {
+    try {
+      return check()
+    } catch (error) {
+      if (!sceneId || !onSceneError || !(error instanceof ResearchFilmScreenplayAssetError))
+        throw error
+      onSceneError(sceneId, error)
+    }
+  }
+  const previews = fields.map(({ owner, field, key }) =>
+    tryScene(key === 'file' ? String(owner.id) : undefined, () => normalize(owner[key], field))
+  )
   const hasPreview = previews.some((file) => file !== undefined)
   const firstSceneFile = previews[fields.findIndex(({ owner }) => owner === spec.scenes[0])]
   for (const scene of spec.scenes) {
-    for (const [index, panel] of scene.panels.entries()) {
-      const field = `scene "${scene.id}".panels[${index}].${panel.type}`
-      for (const key of ['file', 'csv'] as const) {
-        const value = panel[key]
-        if (value !== undefined)
-          panel[key] = normalize(value, `${field}.${key}`) ?? unavailable(value, `${field}.${key}`)
+    tryScene(scene.id, () => {
+      for (const [index, panel] of scene.panels.entries()) {
+        const field = `scene "${scene.id}".panels[${index}].${panel.type}`
+        for (const key of ['file', 'csv'] as const) {
+          const value = panel[key]
+          if (value !== undefined)
+            panel[key] =
+              normalize(value, `${field}.${key}`) ?? unavailable(value, `${field}.${key}`)
+        }
+        if (Array.isArray(panel.data))
+          panel.data = panel.data.map((value, i) => {
+            const item = `${field}.data[${i}]`
+            return normalize(value, item) ?? unavailable(value, item)
+          })
       }
-      if (Array.isArray(panel.data))
-        panel.data = panel.data.map((value, i) => {
-          const item = `${field}.data[${i}]`
-          return normalize(value, item) ?? unavailable(value, item)
-        })
-    }
+    })
   }
   for (const [index, { owner, field, key }] of fields.entries()) {
-    const path = previews[index]
-    if (path !== undefined) {
-      owner[key] = path
-    } else {
-      // The player falls back to the previous scene's file or the first file in its preview tabs.
-      if (hasPreview && !(key === 'start_file' && firstSceneFile !== undefined))
-        unavailable(owner[key], field, ' Omitting this preview would show a different file.')
-      delete owner[key]
-      onPreviewOmitted?.(field)
-    }
+    tryScene(key === 'file' ? String(owner.id) : undefined, () => {
+      if (!isPortableResearchVideoPath(owner[key])) return
+      const path = previews[index]
+      if (path !== undefined) {
+        owner[key] = path
+      } else {
+        // The player falls back to the previous scene's file or the first file in its preview tabs.
+        if (hasPreview && !(key === 'start_file' && firstSceneFile !== undefined))
+          unavailable(owner[key], field, ' Omitting this preview would show a different file.')
+        delete owner[key]
+        onPreviewOmitted?.(field)
+      }
+    })
   }
 }
 
@@ -400,6 +446,7 @@ export async function authorResearchFilmSource(options: {
   drawSessionApp?: 'switch' | 'continue'
   onAnimations?: (completed: number, total: number) => void
   onPreviewOmitted?: (field: string) => void
+  onVoiceNormalized?: () => void
   onScreenplayAssetError?: (
     category: ResearchFilmScreenplayAssetError['category'],
     attempt: FilmValidationAttempt
@@ -563,17 +610,67 @@ export async function authorResearchFilmSource(options: {
           save: options.checkpoint.save
         }
       : options.checkpoint
+  const mergeSceneCorrection = (
+    output: string,
+    original: ResearchVideoScreenplay,
+    ids: ReadonlySet<string>
+  ): string => {
+    const revised = parseResearchVideoScreenplayJson(output) as Partial<ResearchVideoScreenplay>
+    const replacements = new Map<string, VideoSpec['scenes'][number]>()
+    if (!Array.isArray(revised?.scenes))
+      throw new ResearchFilmDraftError('Return the corrected scenes with their original IDs.')
+    for (const scene of revised.scenes) {
+      if (!scene || typeof scene.id !== 'string' || replacements.has(scene.id))
+        throw new ResearchFilmDraftError('Scene replacements need unique original IDs.')
+      replacements.set(scene.id, scene)
+    }
+    const expected =
+      replacements.size === ids.size ? ids : new Set(original.scenes.map((scene) => scene.id))
+    if (expected.size !== replacements.size || [...expected].some((id) => !replacements.has(id)))
+      throw new ResearchFilmDraftError('Return each affected scene with its original ID.')
+    return JSON.stringify({
+      ...original,
+      scenes: original.scenes.map((scene) =>
+        ids.has(scene.id) ? replacements.get(scene.id) : scene
+      )
+    })
+  }
   const writeSpec = (
     feedback?: string
   ): Promise<{
     spec: ResearchVideoScreenplay
     screenplay: string
   }> => {
+    let patch: { original: ResearchVideoScreenplay; ids: ReadonlySet<string> } | undefined
     return writeWithResearchFilmCorrection(
-      (correction) => author.writeScreenplay(source, signal, correction, stagedFiles),
+      (correction) =>
+        author.writeScreenplay(
+          source,
+          signal,
+          correction && patch
+            ? { ...correction, draft: JSON.stringify(patch.original) }
+            : correction,
+          stagedFiles
+        ),
       (output, attempt) => {
-        const merged = mergeRepair(output)
-        const parsed = parseResearchVideoScreenplay(merged, source.messages.length)
+        const merged = patch
+          ? mergeSceneCorrection(output, patch.original, patch.ids)
+          : mergeRepair(output)
+        const rejects = new Map<string, Set<string>>()
+        let assetCategory: ResearchFilmScreenplayAssetError['category'] | undefined
+        const noteSceneError = (id: string, message: string): void => {
+          const issues = rejects.get(id) ?? new Set<string>()
+          issues.add(message)
+          rejects.set(id, issues)
+        }
+        const parsed = parseResearchVideoScreenplay(merged, source.messages.length, {
+          onMissingSource: (scene) =>
+            noteSceneError(
+              scene.id,
+              `Scene "${scene.id}".msg ${scene.msg} refers to a missing source message. Choose its exact i from source.messages.`
+            ),
+          onVoiceNormalized: options.onVoiceNormalized
+        })
         const lastScene = parsed.scenes.at(-1)!
         // Older illustration screenplays have no scene roles. Supply the fixed
         // user-profile sign-off when resuming one through the generation path.
@@ -617,36 +714,42 @@ export async function authorResearchFilmSource(options: {
             )
           parsed.libs = ['libs/app.js']
         }
-        const voice = parsed.voice as { voice?: unknown; speed?: unknown } | undefined
-        if (
-          voice &&
-          ((voice.voice !== undefined && voice.voice !== 'af_heart') ||
-            (voice.speed !== undefined && voice.speed !== 1))
-        )
-          throw new Error('This version supports af_heart English narration at speed 1 only')
         signal.throwIfAborted()
         try {
-          normalizeScreenplayAssets(parsed, stagedFiles, options.onPreviewOmitted)
+          normalizeScreenplayAssets(parsed, stagedFiles, options.onPreviewOmitted, (id, error) => {
+            options.onScreenplayAssetError?.(error.category, attempt)
+            assetCategory ??= error.category
+            noteSceneError(id, error.message)
+          })
         } catch (error) {
           if (error instanceof ResearchFilmScreenplayAssetError)
             options.onScreenplayAssetError?.(error.category, attempt)
           throw error
         }
-        const original = parseResearchVideoScreenplayJson(
-          merged
-        ) as Partial<ResearchVideoScreenplay>
-        // Keep implicit defaults implicit so cached animation inputs decode identically.
-        // Older illustration screenplays retain their original schema.
+        if (rejects.size) {
+          const canPatch = attempt === 'draft' && !feedback && parsed.case && rejects.size <= 2
+          if (canPatch) patch = { original: parsed, ids: new Set(rejects.keys()) }
+          const repair = canPatch
+            ? `Return {"scenes":[...]} containing only these scenes with their original IDs: ${JSON.stringify([...rejects.keys()])}. Preserve supported captions, spoken text and values.`
+            : 'Return a corrected complete script using the frozen evidence.'
+          const reasons = [...rejects.values()].slice(0, 2).map((issues) => [...issues].join(' '))
+          const message = [...reasons, repair].join('\n')
+          if (assetCategory) throw new ResearchFilmScreenplayAssetError(assetCategory, message)
+          throw new ResearchFilmDraftError(message)
+        }
+        const original = parseResearchVideoScreenplayJson(merged) as { scenes: VideoSpec['scenes'] }
+        // Legacy illustration checkpoints retain the legacy schema.
         return {
           spec: parsed,
           screenplay: JSON.stringify(
             parsed.case
-              ? {
-                  ...parsed,
-                  files: original.files === undefined ? undefined : parsed.files,
-                  profile: original.profile === undefined ? undefined : parsed.profile
+              ? parsed
+              : {
+                  title: parsed.title,
+                  scenes: parsed.scenes
+                    .slice(0, original.scenes.length)
+                    .map(({ msg, lines, panels }) => ({ msg, lines, panels }))
                 }
-              : { ...original, libs: parsed.libs }
           )
         }
       },

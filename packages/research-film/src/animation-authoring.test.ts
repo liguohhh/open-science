@@ -43,6 +43,14 @@ const original = {
   ]
 }
 
+it('recovers screenplay punctuation while preserving values and rejecting truncated scenes', () => {
+  const valid = JSON.stringify(original)
+  const malformed = valid.replace(',"title"', '"title"')
+  expect(parseResearchVideoScreenplay(malformed, 1)).toEqual(parseResearchVideoScreenplay(valid, 1))
+  expect(() => parseResearchVideoScreenplay(valid.slice(0, -2), 1)).toThrow()
+  expect(() => parseResearchVideoScreenplay(valid.replace('"msg":0', '"msg":'), 1)).toThrow()
+})
+
 it.each(['```json\n', '```\n', '```json \r\n\t\n'])(
   'parses the original screenplay inside a %j fence',
   (opening) => {
@@ -150,18 +158,129 @@ it('corrects the missing drawing callback from the T02 camera failure before ren
   expect(await readFile(join(root, 'anims/hook.js'), 'utf8')).toContain('() => satellite(k)')
 })
 
-it('corrects a mismatched numeric cue before building audio or a player', async () => {
+it('writes canonical cues into the animation checkpoint and the same script bytes', async () => {
   const root = await directory()
   const spec = structuredClone(original)
-  spec.scenes[0].lines = [{ caption: 'Measured on day 4.' }]
+  spec.scenes[0].lines = [{ caption: 'Measured on day 4.' }, { caption: 'Heat exchange follows.' }]
   const writer = vi
     .fn()
     .mockResolvedValueOnce('function satellite(k) {}')
-    .mockResolvedValueOnce('k.cue("0:four");')
-    .mockResolvedValueOnce('k.cue("0:4");')
-  await writeResearchVideoAnimations(spec, root, writer, new AbortController().signal)
-  expect(writer.mock.calls[2][2].error).toContain('caption line 0 ("Measured on day 4.")')
-  expect(await readFile(join(root, 'anims/hook.js'), 'utf8')).toBe('k.cue("0:4");')
+    .mockResolvedValueOnce(
+      'k.cue("0:four"); k.seg("1.5s", "99.end+0.2"); k.since(`exchange`); k.timeline([["0:missing", 1]]);'
+    )
+  const saved = new Map<string, string>()
+  await writeResearchVideoAnimations(spec, root, writer, new AbortController().signal, {
+    read: async (key) => saved.get(key),
+    save: async (key, value) => {
+      saved.set(key, value)
+    }
+  })
+  const canonical =
+    'k.cue("0:4"); k.seg("0+1.5", "1+0.2"); k.since("1:exchange"); k.timeline([["0", 1]]);'
+  expect(writer).toHaveBeenCalledTimes(2)
+  expect([...saved.values()]).toContain(canonical)
+  expect(await readFile(join(root, 'anims/hook.js'), 'utf8')).toBe(canonical)
+})
+
+it('retains a shared script after both visual repairs break a reviewed scene', async () => {
+  const root = await directory()
+  const helper = 'function satellite(k) { k.circle(10, 10, 6); }'
+  const script = 'satellite(k);'
+  const sharedPath = 'anims/satellite.js'
+  const scenePath = 'anims/hook.js'
+  const reviewed = new Map([
+    [sharedPath, helper],
+    [scenePath, script]
+  ])
+  const report = vi.fn()
+  const saved = new Map<string, string>()
+  const writer = vi
+    .fn<NonNullable<Parameters<typeof writeResearchVideoAnimations>[2]>>()
+    .mockResolvedValueOnce('function satellite(k, sceneBox) { k.circle(sceneBox.x, 10, 6); }')
+    .mockResolvedValueOnce('function probe(k) { k.circle(10, 10, 6); }')
+  await writeResearchVideoAnimations(
+    original,
+    root,
+    writer,
+    new AbortController().signal,
+    {
+      read: async (key) => saved.get(key),
+      save: async (key, value) => {
+        saved.set(key, value)
+      }
+    },
+    undefined,
+    [
+      {
+        script: sharedPath,
+        scene: 'hook',
+        message: 'Keep the label in the frame.',
+        textLayout: true
+      }
+    ],
+    reviewed,
+    undefined,
+    report
+  )
+  expect(writer).toHaveBeenCalledTimes(2)
+  expect(writer).toHaveBeenLastCalledWith(
+    expect.objectContaining({ path: sharedPath }),
+    expect.anything(),
+    expect.objectContaining({
+      error: expect.stringContaining('anims/hook.js: satellite now requires 2 arguments')
+    })
+  )
+  expect(report).toHaveBeenCalledWith(sharedPath, 'validation')
+  expect(await readFile(join(root, sharedPath), 'utf8')).toBe(helper)
+  expect(await readFile(join(root, scenePath), 'utf8')).toBe(script)
+})
+
+it('repairs a shared chart where it is called and saves the canonical matrix display', async () => {
+  const root = await directory()
+  const helperPath = 'anims/satellite.js'
+  const scenePath = 'anims/hook.js'
+  const drawing =
+    'function satellite(k) { k.matrix({x:0,y:0,w:200,h:100}, { rows:["R"], cols:["C"], values:[[46]], display:true }); }'
+  const scene = 'satellite(k);'
+  const writer = vi
+    .fn<NonNullable<Parameters<typeof writeResearchVideoAnimations>[2]>>()
+    .mockResolvedValue(drawing)
+  const saved = new Map<string, string>()
+  await writeResearchVideoAnimations(
+    original,
+    root,
+    writer,
+    new AbortController().signal,
+    {
+      read: async (key) => saved.get(key),
+      save: async (key, value) => {
+        saved.set(key, value)
+      }
+    },
+    undefined,
+    [
+      {
+        script: scenePath,
+        scene: 'hook',
+        message: '16x9: Drawing error: k.matrix: Invalid cell display.',
+        renderFailure: true
+      }
+    ],
+    new Map([
+      [helperPath, drawing],
+      [scenePath, scene]
+    ])
+  )
+  expect(writer).toHaveBeenCalledOnce()
+  expect(writer).toHaveBeenCalledWith(
+    expect.objectContaining({ path: helperPath, shared: true }),
+    expect.anything(),
+    expect.objectContaining({ error: expect.stringContaining('Invalid cell display') })
+  )
+  const canonical = drawing.replace('display:true', 'display:void 0')
+  expect([...saved.values()]).toContain(canonical)
+  expect(await readFile(join(root, helperPath), 'utf8')).toBe(canonical)
+  expect(await readFile(join(root, scenePath), 'utf8')).toBe(scene)
 })
 
 it('requires executable Session App usage when the screenplay includes the module', async () => {
@@ -532,10 +651,10 @@ it('reuses a completed visual repair when a sibling fails and the same feedback 
 })
 
 it.each([
-  'k.seg("0", "rarer")',
-  'k.seg("bare", 1)',
-  'k.since(`bare`)',
-  'k.timeline([[0, "ignored"], ["exchange", 1]])'
+  'k.seg("0", "at about 4 seconds")',
+  'k.seg("**bare**", 1)',
+  'k.since(`?`)',
+  'k.timeline([[0, "ignored"], ["after the result", 1]])'
 ])('corrects literal caption timing in %s', async (invalid) => {
   const root = await directory()
   const valid =

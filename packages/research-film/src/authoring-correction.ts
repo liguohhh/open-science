@@ -4,7 +4,14 @@ import { createHash } from 'node:crypto'
 export class ResearchFilmDraftError extends Error {}
 
 /** A host-observed truncation; partial model output must never be accepted as a complete file. */
-export class ResearchFilmIncompleteError extends ResearchFilmDraftError {}
+export class ResearchFilmIncompleteError extends ResearchFilmDraftError {
+  readonly noContent: boolean
+
+  constructor(message: string, options?: ErrorOptions & { noContent?: boolean }) {
+    super(message, options)
+    this.noContent = options?.noContent === true
+  }
+}
 export class ResearchFilmOutputLimitError extends ResearchFilmIncompleteError {}
 
 export type FilmAuthoringCheckpoint = {
@@ -12,7 +19,11 @@ export type FilmAuthoringCheckpoint = {
   save(key: string, value: string): Promise<void>
 }
 
-export type ResearchFilmCorrection = { draft: string; error: string; purpose?: 'visual-repair' }
+export type ResearchFilmCorrection = {
+  draft: string
+  error: string
+  purpose?: 'visual-repair'
+}
 export type FilmValidationAttempt = 'draft' | 'correction' | 'checkpoint'
 
 /** Transport failures are terminal. Truncation and validation share one replacement attempt. */
@@ -65,7 +76,11 @@ export async function writeWithResearchFilmCorrection<T>(
     } catch (error) {
       signal.throwIfAborted()
       const incomplete = error instanceof ResearchFilmIncompleteError
-      if (attempt > 0 && recoverRejectedReplacement && (output !== undefined || incomplete))
+      const empty = incomplete && error.noContent
+      if (
+        recoverRejectedReplacement &&
+        (empty || (attempt > 0 && (output !== undefined || incomplete)))
+      )
         return recoverRejectedReplacement(error)
       if (
         attempt > 0 &&
@@ -76,7 +91,7 @@ export async function writeWithResearchFilmCorrection<T>(
         throw new ResearchFilmDraftError(error instanceof Error ? error.message : String(error), {
           cause: error
         })
-      if (attempt > 0 || (output === undefined && !incomplete)) throw error
+      if (attempt > 0 || (output === undefined && (!incomplete || empty))) throw error
       correction = {
         draft: incomplete ? '' : output!,
         ...(feedback && { purpose: 'visual-repair' as const }),

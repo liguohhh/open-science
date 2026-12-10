@@ -1069,6 +1069,8 @@ export function createResearchVideoPresentationOwner(options: {
                 log.info('film repair candidate saved', { ...context(), phase: 'repairing' })
               }
             },
+            onVoiceNormalized: () =>
+              log.info('film narration defaults restored', { ...context(), phase: stage }),
             onPreviewOmitted: (field) =>
               log.info('film optional preview omitted', {
                 ...context(),

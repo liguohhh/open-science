@@ -89,6 +89,7 @@ window.__checkFilm = () => {
     }
     for (const a of animations) {
       const script = a.id.slice(scene.id.length + 1)
+      const canvas = `${a.W}×${a.H} px canvas`
       // The kit also records a timing warning for CSS that uses the wall clock.
       const errors = a.diag.errors.filter(
         (error) =>
@@ -111,14 +112,14 @@ window.__checkFilm = () => {
             hit.t +
             's into the scene: ' +
             hit.key +
-            '. Move them into separate areas.',
+            `. Their boxes overlap by ${hit.depth} px vertically on this ${canvas}. Move them into separate areas.`,
           script,
           { textLayout: true }
         )
       for (const hit of a.diag.outside)
         report(
           scene.id,
-          hit.what + ' is ' + hit.by + ' px outside the canvas at ' + hit.t + 's into the scene.',
+          `${hit.what} is ${hit.by} px outside the canvas at ${hit.t}s into the scene. Available canvas: ${canvas}.`,
           script,
           {
             textLayout:

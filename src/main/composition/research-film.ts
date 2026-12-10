@@ -94,9 +94,9 @@ const isTransientFilmNetworkError = (error: unknown): boolean => {
 
 // Per-request ceilings for tool-less Claude Code authoring. The provider's own limit can be lower.
 const filmAuthoringBudgets = {
-  screenplay: { reasoningEffort: 'medium', maxOutputTokens: 16_384, firstTextTimeoutMs: 240_000 },
-  animation: { reasoningEffort: 'low', maxOutputTokens: 8_192, firstTextTimeoutMs: 180_000 },
-  'script-review': { reasoningEffort: 'low', maxOutputTokens: 4_096, firstTextTimeoutMs: 120_000 }
+  screenplay: { reasoningEffort: 'low', maxOutputTokens: 16_384, firstTextTimeoutMs: 120_000 },
+  animation: { reasoningEffort: 'low', maxOutputTokens: 8_192, firstTextTimeoutMs: 90_000 },
+  'script-review': { reasoningEffort: 'low', maxOutputTokens: 4_096, firstTextTimeoutMs: 90_000 }
 } as const
 
 /** Button-owned generation: no conversation tools, Artifact publication or Notebook transport. */
@@ -231,6 +231,7 @@ export async function composeResearchFilm({
   }
   // Every authoring/review call retains the same frozen source, including parallel scenes.
   // Count additional physical calls across correction passes without persisting retry state.
+  const disableThinking = new WeakSet<ResearchVideoSessionSource>()
   const automaticRetries = new WeakMap<ResearchVideoSessionSource, number>()
   const inferResearchVideo = async (
     source: ResearchVideoSessionSource,
@@ -262,6 +263,7 @@ export async function composeResearchFilm({
       throw failure
     })
     signal.throwIfAborted()
+    let networkRetries = 0
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted()
       let retryable = false
@@ -294,7 +296,13 @@ export async function composeResearchFilm({
         target.frameworkId === 'claude-code' && phase !== 'replay' && phase !== 'scene-video'
           ? filmAuthoringBudgets[phase]
           : undefined
+      const emptyOutputRecovery = authoringBudget
+        ? disableThinking.has(source)
+          ? ('disable-thinking' as const)
+          : ('observe' as const)
+        : undefined
       const fields = {
+        ...(emptyOutputRecovery && { emptyOutputRecovery }),
         ...authoringBudget,
         ...currentFilmAttempt(),
         requestId,
@@ -330,6 +338,7 @@ export async function composeResearchFilm({
                     resolvedReasoningEffort: undefined
                   }
                 : target,
+              ...(emptyOutputRecovery && { emptyOutputRecovery }),
               ...(authoringBudget && {
                 maxOutputTokens: authoringBudget.maxOutputTokens,
                 firstTextTimeoutMs: authoringBudget.firstTextTimeoutMs
@@ -418,7 +427,7 @@ export async function composeResearchFilm({
             if (error instanceof RestrictedInferenceError && error.code === 'first-text-timeout')
               throw new ResearchFilmIncompleteError(
                 'The model returned no research film content. Try again or select another model.',
-                { cause: error }
+                { cause: error, noContent: !!authoringBudget }
               )
             if (timedOut)
               throw new ResearchFilmDraftError(RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE, {
@@ -474,10 +483,13 @@ export async function composeResearchFilm({
         signal.throwIfAborted()
         if (fields.phase === 'script-review' && response.stopReason === 'refusal') return ''
         if (response.stopReason === 'max_tokens')
-          throw new ResearchFilmOutputLimitError(RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE)
+          throw new ResearchFilmOutputLimitError(RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE, {
+            noContent: !!authoringBudget && !response.text.trim()
+          })
         if (response.stopReason === 'max_turn_requests')
           throw new ResearchFilmIncompleteError(
-            'Research film generation stopped before completing (max_turn_requests). Try again or select another model.'
+            'Research film generation stopped before completing (max_turn_requests). Try again or select another model.',
+            { noContent: !!authoringBudget && !response.text.trim() }
           )
         if (response.stopReason !== 'end_turn')
           throw new Error(
@@ -485,14 +497,25 @@ export async function composeResearchFilm({
           )
         if (!response.text.trim())
           throw new ResearchFilmIncompleteError(
-            'The model returned no research film content. Try again or select another model.'
+            'The model returned no research film content. Try again or select another model.',
+            { noContent: !!authoringBudget }
           )
         return response.text
       } catch (error) {
         signal.throwIfAborted()
+        if (
+          emptyOutputRecovery === 'observe' &&
+          error instanceof ResearchFilmIncompleteError &&
+          error.noContent
+        ) {
+          disableThinking.add(source)
+          filmLog.info('film model empty response recovery', fields)
+          continue
+        }
         if (fields.phase === 'script-review' && error instanceof ResearchFilmDraftError) return ''
         const used = automaticRetries.get(source) ?? 0
-        if (!retryable || attempt >= 1 || used >= 2) throw error
+        if (!retryable || networkRetries >= 1 || used >= 2) throw error
+        networkRetries++
         // Reserve synchronously: parallel animation lanes share one allowance.
         automaticRetries.set(source, used + 1)
         const delayMs = 10_000 + Math.floor(Math.random() * 2_001)

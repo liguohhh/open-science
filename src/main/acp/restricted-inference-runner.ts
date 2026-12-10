@@ -42,6 +42,7 @@ type RestrictedInferenceRunnerOptions = Readonly<{
       systemPromptAppends: string[]
       includeSkillAndConnectorContext: false
       useResolvedModelOutputLimit?: true
+      emptyOutputRecovery?: RestrictedInferenceRunInput['emptyOutputRecovery']
       maxOutputTokens?: number
       forceCodexNativeResponsesCompatibility?: true
     }
@@ -267,6 +268,7 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
         ...(input.target.frameworkId === 'claude-code'
           ? {
               useResolvedModelOutputLimit: true,
+              ...(input.emptyOutputRecovery && { emptyOutputRecovery: input.emptyOutputRecovery }),
               ...(input.maxOutputTokens && { maxOutputTokens: input.maxOutputTokens })
             }
           : {}),
