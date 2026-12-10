@@ -629,9 +629,62 @@
     )
   }
 
+  const noPaint = (value) =>
+    !value || (typeof value === 'string' && /^(?:none|transparent)?$/iu.test(value.trim()))
+  const validBox = (box) =>
+    [box.x, box.y, box.w, box.h].every(Number.isFinite) && box.w > 0 && box.h > 0
+  const alignment = (value, start, end) => (value === start ? 0 : value === end ? 1 : 0.5)
+
+  function flow(box, specs, { dir = 'col', gap = 16, pad = 0 } = {}) {
+    if (!validBox(box) || !Number.isFinite(gap) || !Number.isFinite(pad))
+      throw new Error('k.flow requires a positive finite box, gap, and padding.')
+    if (!specs.length) return []
+    const row = dir === 'row' || (dir === 'auto' && box.w >= box.h * 1.15)
+    pad = clamp(pad, 0, Math.min(box.w, box.h) / 2)
+    const length = (row ? box.w : box.h) - 2 * pad
+    gap = clamp(gap, 0, length / specs.length)
+    const available = length - gap * (specs.length - 1)
+    const slots = specs.map((spec) => {
+      if (typeof spec === 'number') return { size: spec, weight: 0 }
+      if (typeof spec === 'string') {
+        const match = /^(\d+(?:\.\d+)?)fr$/u.exec(spec)
+        return { size: 0, weight: match ? Number(match[1]) : NaN }
+      }
+      return spec.fixed == null
+        ? { size: spec.min ?? 0, weight: spec.weight ?? 1 }
+        : { size: Math.max(spec.fixed, spec.min ?? 0), weight: 0 }
+    })
+    if (
+      slots.some(
+        ({ size, weight }) =>
+          !Number.isFinite(size) || size < 0 || !Number.isFinite(weight) || weight < 0
+      )
+    )
+      throw new Error('k.flow requires nonnegative fixed sizes, minimums, and weights.')
+    const largest = slots.reduce((max, { size }) => Math.max(max, size), 1)
+    const weightUnit = slots.reduce((max, { weight }) => Math.max(max, weight), 1)
+    const total = slots.reduce((sum, { size }) => sum + size / largest, 0)
+    const weights = slots.reduce((sum, { weight }) => sum + weight / weightUnit, 0)
+    const requested = total * largest
+    const remaining = Math.max(0, available - requested)
+    let offset = 0
+    return slots.map(({ size, weight }) => {
+      const allocated =
+        requested > available
+          ? (size / largest / total) * available
+          : size + remaining * (weight / weightUnit / (weights || 1))
+      const span = Math.max(0, Math.min(allocated, length - offset))
+      const child = row
+        ? { x: box.x + pad + offset, y: box.y + pad, w: span, h: box.h - 2 * pad }
+        : { x: box.x + pad, y: box.y + pad + offset, w: box.w - 2 * pad, h: span }
+      offset = Math.min(length, offset + span + gap)
+      return child
+    })
+  }
+
   function drawChart(name, box, draw) {
     try {
-      if (![box.x, box.y, box.w, box.h].every(Number.isFinite) || box.w <= 0 || box.h <= 0)
+      if (!validBox(box))
         throw new Error('Supply a finite chart box with positive width and height.')
       draw()
     } catch (error) {
@@ -1179,8 +1232,8 @@
           g.shadowOffsetY = 0
         }
         return {
-          fill: o.fill === undefined ? defFill : o.fill && col(o.fill),
-          stroke: o.stroke === undefined ? defStroke : o.stroke && col(o.stroke)
+          fill: o.fill === undefined ? defFill : noPaint(o.fill) ? null : col(o.fill),
+          stroke: o.stroke === undefined ? defStroke : noPaint(o.stroke) ? null : col(o.stroke)
         }
       }
       const paint = (s) => {
@@ -1292,6 +1345,12 @@
         },
         color: palette,
         tint: (name, a) => mix(name, [255, 255, 255], a),
+        alpha(name, a) {
+          const rgb = rgbOf(C[name] || name)
+          if (!rgb || !Number.isFinite(a))
+            throw new Error('k.alpha requires a color and finite opacity.')
+          return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${clamp(a)})`
+        },
         shade: (name, a) => mix(name, [0, 0, 0], a),
         // the case's assets (cases/<case>/assets/): SVG markup to inline, decoded images to draw, or a URL
         svg: (name) => {
@@ -1377,6 +1436,85 @@
             main: { x: m, y: m, w: W - 2 * m, h: mh },
             side: { x: m, y: m + mh + gap, w: W - 2 * m, h: H - 2 * m - gap - mh }
           }
+        },
+        flow,
+        fitIn(box, contentW, contentH, draw, o = {}) {
+          const pad = Math.max(0, o.pad ?? 8)
+          if (
+            !validBox(box) ||
+            ![contentW, contentH, pad].every(Number.isFinite) ||
+            contentW <= 0 ||
+            contentH <= 0 ||
+            typeof draw !== 'function'
+          )
+            throw new Error('k.fitIn requires finite positive dimensions and a drawing callback.')
+          const width = box.w - 2 * pad
+          const height = box.h - 2 * pad
+          if (width <= 0 || height <= 0) return
+          const scale = Math.min(width / contentW, height / contentH)
+          const x = box.x + pad + (width - contentW * scale) * alignment(o.align, 'left', 'right')
+          const y = box.y + pad + (height - contentH * scale) * alignment(o.valign, 'top', 'bottom')
+          k.group({ x, y, scale, alpha: o.alpha }, () => {
+            g.beginPath()
+            g.rect(0, 0, contentW, contentH)
+            g.clip()
+            g.beginPath()
+            draw(k)
+          })
+        },
+        metricRow(box, items, o = {}) {
+          if (!validBox(box) || !items.length) return
+          const slots = flow(
+            box,
+            items.map(() => '1fr'),
+            {
+              dir: 'row',
+              gap: Math.min(o.gap ?? 16, box.w / (items.length * 3))
+            }
+          )
+          const width = Math.min(...slots.map(({ w }) => w))
+          const values = items.map(({ value }) => String(value))
+          const labels = items.map(({ label }) => label)
+          const align = o.align ?? 'center'
+          const factor = alignment(align, 'left', 'right')
+          const gap = Math.min(4, box.h * 0.06)
+          const height = box.h - gap
+          const style = height >= TK.text.value.line + TK.text.label.line ? 'value' : 'valueSm'
+          const valueSize = fitPlotSize(k, values, style, width, height)
+          const labelSize = fitPlotSize(k, labels, 'label', width, height)
+          const scale = Math.min(
+            1,
+            height / (plotLineHeight(style, valueSize) + plotLineHeight('label', labelSize))
+          )
+          const valueHeight = plotLineHeight(style, valueSize * scale)
+          const labelHeight = plotLineHeight('label', labelSize * scale)
+          const y = box.y + (height - valueHeight - labelHeight) / 2
+          const alpha = (o.alpha ?? 1) * clamp(o.p ?? 1)
+          slots.forEach(({ x, w }, i) => {
+            const left = x + w * factor
+            txt(values[i], left, y, style, {
+              size: valueSize * scale,
+              align,
+              baseline: 'top',
+              color: items[i].tone,
+              alpha
+            })
+            txt(labels[i], left, y + valueHeight + gap, 'label', {
+              size: labelSize * scale,
+              align,
+              baseline: 'top',
+              alpha
+            })
+          })
+        },
+        textBox(box, text, o = {}) {
+          if (!validBox(box)) return 0
+          const layout = fitPlotLabel(k, text, box.w, box.h, o.style ?? 'body')
+          const align = o.align ?? 'left'
+          const x = box.x + box.w * alignment(align, 'left', 'right')
+          const y = box.y + (box.h - layout.height) * alignment(o.valign ?? 'top', 'top', 'bottom')
+          drawPlotLabel(txt, layout, x, y, { align, color: o.color, alpha: o.alpha })
+          return layout.height
         },
         // a metric (design system rule: the value sits directly above its label). o: { tone, small, align }. Returns the height used.
         metric(x, y, value, label, o = {}) {

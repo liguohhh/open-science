@@ -143,8 +143,8 @@
       fill.style.background = TONE[it.tone || 'gold']
       const node = el(
         'bar',
-        fill,
-        el('bar-lbl', h('b', {}, it.display || String(it.value)), rich('bar-txt', it.label))
+        el('bar-head', h('b', {}, it.display || String(it.value)), rich('bar-txt', it.label)),
+        el('bar-track', fill)
       )
       return { it, node, fill, ratio }
     })

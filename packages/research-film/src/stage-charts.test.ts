@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { JSDOM } from 'jsdom'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { researchFilmResources } from './resources.js'
 
 const stage = researchFilmResources().stageDirectory
@@ -69,8 +69,12 @@ class RecordingCanvas {
   arc = checkCoordinates
   beginPath = ignorePaint
   setLineDash = ignorePaint
-  fill = ignorePaint
-  stroke = ignorePaint
+  fill = vi.fn(ignorePaint)
+  stroke = vi.fn(ignorePaint)
+  translate = vi.fn(checkCoordinates)
+  scale = vi.fn(checkCoordinates)
+  rect = vi.fn(checkCoordinates)
+  clip = vi.fn(ignorePaint)
 
   getTransform(): Pick<DOMMatrix, 'a' | 'b' | 'c' | 'd' | 'e' | 'f'> & {
     transformPoint: (point: DOMPointInit) => DOMPointInit
@@ -151,6 +155,7 @@ function animation(
   errors: string[]
   small: string[]
   freeText: string[]
+  offPalette: string[]
 } {
   const { window } = dom
   const panel = window.document.createElement('div')
@@ -179,7 +184,7 @@ function panel(type: string, props: object): HTMLDivElement {
   return box
 }
 
-function expectTextInside(canvas: RecordingCanvas, box = chartBox): void {
+function expectTextInside(canvas: Pick<RecordingCanvas, 'texts'>, box = chartBox): void {
   for (const { left, right, top, bottom } of canvas.texts) {
     expect(left).toBeGreaterThanOrEqual(box.x - 0.01)
     expect(top).toBeGreaterThanOrEqual(box.y - 0.01)
@@ -187,6 +192,94 @@ function expectTextInside(canvas: RecordingCanvas, box = chartBox): void {
     expect(bottom).toBeLessThanOrEqual(box.y + box.h + 0.01)
   }
 }
+
+describe('animation layout and paint', () => {
+  it('keeps palette opacity and skips every hollow fill or stroke', () => {
+    const { canvas, errors, offPalette } = animation(`
+      for (const fill of [null, false, '', ' none ', ' TRANSPARENT ']) {
+        k.rect(0, 0, 20, 20, { fill, stroke: fill })
+      }
+      k.rect(0, 0, 20, 20, { fill: k.alpha('blue', 0.15) })
+    `)
+    expect(errors).toEqual([])
+    expect(offPalette).toEqual([])
+    expect(canvas.fill).toHaveBeenCalledTimes(1)
+    expect(canvas.stroke).not.toHaveBeenCalled()
+    expect(canvas.fillStyle).toBe('rgba(31, 95, 191, 0.15)')
+  })
+
+  it('partitions row, column and automatic layouts, including oversized fixed slots', () => {
+    const { errors } = animation(`
+      const equal = (actual, expected) => {
+        if (JSON.stringify(actual) !== JSON.stringify(expected))
+          throw new Error(JSON.stringify(actual))
+      };
+      const row = { x: 0, y: 0, w: 140, h: 80 };
+      const tall = { x: 0, y: 0, w: 80, h: 140 };
+      const specs = [20, { min: 10, weight: 1 }, '2fr'];
+      const opts = { pad: 5, gap: 5 };
+      const h = k.flow(row, specs, { ...opts, dir: 'row' });
+      equal(h.map(x => [x.x, x.w]), [[5,20],[30,40],[75,60]]);
+      equal(k.flow(row, specs, { ...opts, dir: 'auto' }), h);
+      const v = k.flow(tall, specs, opts);
+      equal(v.map(x => [x.y, x.h]), h.map(x => [x.x, x.w]));
+      equal(k.flow(tall, specs, { ...opts, dir: 'auto' }), v);
+      equal(k.flow(row, [140, 140], {dir:'row',gap:0}).map(x => [x.x,x.w]),
+        [[0,70],[70,70]]);
+    `)
+    expect(errors).toEqual([])
+  })
+
+  it('positions a fitted drawing and clips it to its local content bounds', () => {
+    const { canvas, errors } = animation(`
+      k.fitIn(box, 50, 50, child => child.rect(0, 0, 50, 50), {align:'right'})
+    `)
+    expect(errors).toEqual([])
+    expect(canvas.translate).toHaveBeenCalledWith(84, 28)
+    expect(canvas.scale).toHaveBeenCalledWith(0.96, 0.96)
+    expect(canvas.rect).toHaveBeenCalledWith(0, 0, 50, 50)
+    expect(canvas.clip).toHaveBeenCalledOnce()
+    expect(canvas.rectangles).toEqual([[0, 0, 50, 50]])
+  })
+
+  it('fits three full metric labels and a wrapped heading without overlap or cropping', () => {
+    const box = { x: 20, y: 100, w: 460, h: 90 }
+    const { canvas, errors, freeText } = animation(
+      `
+      k.metricRow(box, [
+        {value:'78.0%', label:'Sensitivity'},
+        {value:'92.0%', label:'Specificity'},
+        {value:'76.5%', label:'Positive predictive value'}
+      ])
+      k.textBox({x:20,y:20,w:220,h:65}, 'A full title on multiple lines', {
+        style:'heading', align:'center', valign:'bottom'
+      })
+    `,
+      box
+    )
+    expect(errors).toEqual([])
+    expect(freeText).toEqual([])
+    const metrics = canvas.texts.slice(0, 6)
+    const heading = canvas.texts.slice(6)
+    expect(metrics.map((text) => text.value)).toEqual([
+      '78.0%',
+      'Sensitivity',
+      '92.0%',
+      'Specificity',
+      '76.5%',
+      'Positive predictive value'
+    ])
+    expect(heading.map((text) => text.value).join(' ')).toBe('A full title on multiple lines')
+    expect(heading.length).toBeGreaterThan(1)
+    expectTextInside({ texts: metrics }, box)
+    expectTextInside({ texts: heading }, { x: 20, y: 20, w: 220, h: 65 })
+    for (const [i, a] of canvas.texts.entries())
+      for (const b of canvas.texts.slice(i + 1))
+        expect(
+          a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top
+        ).toBe(true)
+  })
+})
 
 describe('animation chart primitives', () => {
   it('lays out category axes, uncertainty bars and a legend in a compact chart', () => {
@@ -357,9 +450,11 @@ describe('built-in chart panels', () => {
     expect(
       [...chart.querySelectorAll<HTMLElement>('.bar-fill')].map(({ style }) => style.width)
     ).toEqual(['0%', '0%'])
-    expect([...chart.querySelectorAll('.bar-lbl b')].map(({ textContent }) => textContent)).toEqual(
-      ['0', '-2']
-    )
+    expect(chart.querySelectorAll('.bar-head + .bar-track > .bar-fill')).toHaveLength(2)
+    expect(chart.querySelectorAll('.bar-track b, .bar-track .bar-txt')).toHaveLength(0)
+    expect(
+      [...chart.querySelectorAll('.bar-head b')].map(({ textContent }) => textContent)
+    ).toEqual(['0', '-2'])
   })
 
   it('uses finite progress geometry when the target is zero or negative', () => {

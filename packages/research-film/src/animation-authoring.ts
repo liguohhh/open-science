@@ -76,11 +76,13 @@ function animationAst(code: string): t.File {
 }
 
 const nonDrawingKitCalls = new Set([
+  'alpha',
   'clamp',
   'color',
   'cue',
   'data',
   'ease',
+  'flow',
   'font',
   'image',
   'lerp',
@@ -430,6 +432,19 @@ function validateAnimationCalls(
   const ast = animationAst(code)
   validateHelperCalls(ast, input.path, helperEnd, reviewedArity)
   t.traverseFast(ast, (node) => {
+    if (
+      t.isObjectProperty(node) &&
+      ((!node.computed && t.isIdentifier(node.key, { name: 'fill' })) ||
+        t.isStringLiteral(node.key, { value: 'fill' })) &&
+      (t.isCallExpression(node.value) || t.isOptionalCallExpression(node.value)) &&
+      kitCall(node.value) === 'tint' &&
+      t.isStringLiteral(node.value.arguments[0]) &&
+      ['paper', 'surface'].includes(node.value.arguments[0].value) &&
+      t.isNumericLiteral(node.value.arguments[1], { value: 0 })
+    )
+      throw new ResearchFilmDraftError(
+        `${input.path}: k.tint mixes with white and stays opaque at 0. For an unfilled shape use fill: null. For translucency use k.alpha(color, opacity).`
+      )
     if (!t.isCallExpression(node) && !t.isOptionalCallExpression(node)) return
     const method = kitCall(node)
     if (!method) return

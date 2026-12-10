@@ -284,6 +284,21 @@ it('repairs a shared chart where it is called and saves the canonical matrix dis
   expect(await readFile(join(root, scenePath), 'utf8')).toBe(scene)
 })
 
+it.each(['paper', 'surface'])('corrects opaque tint used as a %s fill', async (color) => {
+  const root = await directory()
+  const spec = parseResearchVideoScreenplay(JSON.stringify(original), 1)
+  const writer = vi
+    .fn<NonNullable<Parameters<typeof writeResearchVideoAnimations>[2]>>()
+    .mockImplementation(async ({ shared }, _signal, correction) => {
+      if (shared) return 'function satellite() {}'
+      if (!correction) return `k.circle(50,50,20,{fill:k.tint("${color}",0)});`
+      expect(correction.error).toContain('For an unfilled shape use fill: null')
+      return 'k.circle(50,50,20,{fill:null,stroke:k.alpha("blue",0.4)});'
+    })
+  await writeResearchVideoAnimations(spec, root, writer, new AbortController().signal)
+  expect(await readFile(join(root, 'anims/hook.js'), 'utf8')).toContain('fill:null')
+})
+
 it('repairs shared layout for thin callers and matching labels while retaining local drawing ownership', async () => {
   const root = await directory()
   const helper = 'anims/satellite.js'
@@ -295,7 +310,8 @@ it('repairs shared layout for thin callers and matching labels while retaining l
   })
   const spec = { scenes: [makeScene('setup'), makeScene('method'), makeScene('result')] }
   const previous = 'function satellite(k) { k.text("FN", 10, 12); k.text(11, 10, 12); }'
-  const wrapper = 'const p = k.seg(0, 1); satellite(k, p);'
+  const wrapper =
+    'const p = k.seg(0, 1); k.alpha("blue", p); k.flow({x:0,y:0,w:100,h:100}, ["1fr"]); satellite(k, p);'
   const mixed = 'k.text("Local label", 15, 12); satellite(k);'
   const reviewed = new Map([
     [helper, previous],
