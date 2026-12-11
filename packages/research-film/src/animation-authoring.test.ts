@@ -299,7 +299,7 @@ it.each(['paper', 'surface'])('corrects opaque tint used as a %s fill', async (c
   expect(await readFile(join(root, 'anims/hook.js'), 'utf8')).toContain('fill:null')
 })
 
-it('repairs shared layout for thin callers and matching labels while retaining local drawing ownership', async () => {
+it('repairs shared layout for thin callers and shared labels while retaining local drawing ownership', async () => {
   const root = await directory()
   const helper = 'anims/satellite.js'
   const makeScene = (id: string): VideoScene => ({
@@ -308,16 +308,21 @@ it('repairs shared layout for thin callers and matching labels while retaining l
     lines: [{ caption: 'Measured evidence.' }],
     panels: [{ type: 'animation', script: `anims/${id}.js`, use: [helper] }]
   })
-  const spec = { scenes: [makeScene('setup'), makeScene('method'), makeScene('result')] }
-  const previous = 'function satellite(k) { k.text("FN", 10, 12); k.text(11, 10, 12); }'
+  const spec = {
+    scenes: [makeScene('setup'), makeScene('method'), makeScene('result'), makeScene('limit')]
+  }
+  const previous =
+    'function satellite(k, options = {}) { k.text("FN", 10, 12); k.text(11, 10, 12); if (options.label) k.label(options.label, 10, 30); }'
   const wrapper =
     'const p = k.seg(0, 1); k.alpha("blue", p); k.flow({x:0,y:0,w:100,h:100}, ["1fr"]); satellite(k, p);'
-  const mixed = 'k.text("Local label", 15, 12); satellite(k);'
+  const mixed = 'k.text("Local label", 15, 12); satellite(k, {label: "Local label"});'
+  const forwarded = 'k.text("Scene heading", 15, 12); satellite(k, {label: "200 IMAGES"});'
   const reviewed = new Map([
     [helper, previous],
     ['anims/setup.js', wrapper],
     ['anims/method.js', mixed],
-    ['anims/result.js', mixed]
+    ['anims/result.js', mixed],
+    ['anims/limit.js', forwarded]
   ])
   const writer = vi
     .fn<NonNullable<Parameters<typeof writeResearchVideoAnimations>[2]>>()
@@ -357,6 +362,12 @@ it('repairs shared layout for thin callers and matching labels while retaining l
         script: 'anims/result.js',
         textLayout: true,
         message: 'text "Local label" is 8 px outside the canvas'
+      },
+      {
+        scene: 'limit',
+        script: 'anims/limit.js',
+        textLayout: true,
+        message: 'text "200 IMAGES" is 23 px outside the canvas'
       }
     ],
     reviewed
@@ -365,9 +376,11 @@ it('repairs shared layout for thin callers and matching labels while retaining l
   expect(writer.mock.calls[0][2]).toMatchObject({ draft: previous })
   expect(writer.mock.calls[0][2]?.error).toContain('Scene setup')
   expect(writer.mock.calls[0][2]?.error).toContain('Scene method')
+  expect(writer.mock.calls[0][2]?.error).toContain('Scene limit')
   expect(writer.mock.calls[0][2]?.error).toContain('k.matrix')
   expect(writer.mock.calls[0][2]?.error).not.toContain('Local label')
   expect(await readFile(join(root, 'anims/setup.js'), 'utf8')).toBe(wrapper)
+  expect(await readFile(join(root, 'anims/limit.js'), 'utf8')).toBe(forwarded)
 })
 
 it('requires executable Session App usage when the screenplay includes the module', async () => {

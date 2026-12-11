@@ -93,6 +93,25 @@ const nonDrawingKitCalls = new Set([
   'tint'
 ])
 
+function forwardedLabelCallee(path: NodePath): string | undefined {
+  const property = path.parentPath
+  const argument =
+    path.key === 'value' &&
+    property?.isObjectProperty() &&
+    property.parentPath?.isObjectExpression()
+      ? property.parentPath
+      : path
+  const call = argument.parentPath
+  if (
+    argument.listKey !== 'arguments' ||
+    !(call?.isCallExpression() || call?.isOptionalCallExpression()) ||
+    !call.parentPath?.isExpressionStatement()
+  )
+    return
+  const { callee } = call.node
+  if (t.isIdentifier(callee) && !call.scope.hasBinding(callee.name)) return callee.name
+}
+
 function locateVisualIssues(
   spec: VideoSpec,
   issues: FilmVisualIssue[] | undefined,
@@ -102,39 +121,46 @@ function locateVisualIssues(
   type Drawing = {
     methods: Set<string>
     calls: Set<string>
-    literals: Set<string>
+    literals: Map<string, Set<string | undefined>>
     hasDrawing: boolean
   }
   const cache = new Map<string, Drawing>()
   const inspect = (file: string): Drawing => {
     const known = cache.get(file)
     if (known) return known
-    const details = {
-      methods: new Set<string>(),
-      calls: new Set<string>(),
-      literals: new Set<string>(),
+    const details: Drawing = {
+      methods: new Set(),
+      calls: new Set(),
+      literals: new Map(),
       hasDrawing: false
     }
     const code = scripts.get(file)
     if (code !== undefined)
-      t.traverseFast(animationAst('(function(k){' + code + '\n})'), (node) => {
-        const method = kitCall(node)
-        if (method) {
-          details.methods.add(method)
-          if (!nonDrawingKitCalls.has(method)) details.hasDrawing = true
+      traverse(animationAst('(function(k){' + code + '\n})'), {
+        enter(path) {
+          const { node } = path
+          const method = kitCall(node)
+          if (method) {
+            details.methods.add(method)
+            if (!nonDrawingKitCalls.has(method)) details.hasDrawing = true
+          }
+          if (t.isCallExpression(node) || t.isOptionalCallExpression(node)) {
+            if (t.isIdentifier(node.callee)) details.calls.add(node.callee.name)
+            // Raw Canvas, DOM and other member calls make thin-wrapper attribution inconclusive.
+            else if (!method) details.hasDrawing = true
+          }
+          if (t.isStringLiteral(node) || t.isNumericLiteral(node)) {
+            const label = String(node.value)
+            const uses = details.literals.get(label) ?? new Set()
+            uses.add(t.isStringLiteral(node) ? forwardedLabelCallee(path) : undefined)
+            details.literals.set(label, uses)
+          }
+          if (
+            (t.isMemberExpression(node) || t.isOptionalMemberExpression(node)) &&
+            ['ctx', 'dom', 'APP'].includes(memberName(node) ?? '')
+          )
+            details.hasDrawing = true
         }
-        if (t.isCallExpression(node) || t.isOptionalCallExpression(node)) {
-          if (t.isIdentifier(node.callee)) details.calls.add(node.callee.name)
-          // Raw Canvas, DOM and other member calls make thin-wrapper attribution inconclusive.
-          else if (!method) details.hasDrawing = true
-        }
-        if (t.isStringLiteral(node) || t.isNumericLiteral(node))
-          details.literals.add(String(node.value))
-        if (
-          (t.isMemberExpression(node) || t.isOptionalMemberExpression(node)) &&
-          ['ctx', 'dom', 'APP'].includes(memberName(node) ?? '')
-        )
-          details.hasDrawing = true
       })
     cache.set(file, details)
     return details
@@ -180,7 +206,13 @@ function locateVisualIssues(
       if (!local.hasDrawing && dependencies.size === 1) return true
       return (
         labels.length > 0 &&
-        labels.every((label) => helper.literals.has(label) && !local.literals.has(label))
+        labels.every((label) => {
+          const uses = local.literals.get(label)
+          // The scene can supply label text while the shared helper controls its placement.
+          return uses
+            ? [...uses].every((callee) => callee !== undefined && exports.has(callee))
+            : helper.literals.has(label)
+        })
       )
     })
     // Leave mixed or ambiguous drawing ownership with the scene.
