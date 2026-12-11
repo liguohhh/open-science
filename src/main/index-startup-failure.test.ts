@@ -196,6 +196,7 @@ vi.mock('./tray', () => ({
   setTrayIconVariant: vi.fn()
 }))
 vi.mock('./notifications/electron-wiring', () => ({
+  canUseMacTaskNotifications: () => false,
   createDesktopNotificationHandler: () => ({ handle: vi.fn(), dispose: vi.fn() })
 }))
 vi.mock('./notifications/desktop-attention', () => ({
